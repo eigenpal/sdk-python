@@ -79,7 +79,7 @@ wheels = [
 
 [[package]]
 name = "eigenpal"
-version = "0.25.10"
+version = "0.25.11"
 source = { editable = "." }
 dependencies = [
     { name = "anyio" },
