@@ -1,4 +1,4 @@
-"""Client protocol for ``http-chunked`` file uploads.
+"""Client protocol for ``http_chunked`` file uploads.
 
 Resume listing is omitted — a retry re-sends from chunk 0. The server
 accepts idempotent overwrite of an already-staged index.

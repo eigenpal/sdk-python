@@ -1,4 +1,4 @@
-"""Client protocol for ``presigned-multipart`` file uploads."""
+"""Client protocol for ``presigned_multipart`` file uploads."""
 
 from __future__ import annotations
 
@@ -53,7 +53,7 @@ def part_is_authoritatively_complete(
     listed: list[dict[str, Any]], part_number: int, expected_size: int
 ) -> bool:
     found = next(
-        (part for part in listed if part.get("partNumber") == part_number), None
+        (part for part in listed if part.get("part_number") == part_number), None
     )
     if found is None:
         return False
@@ -167,7 +167,7 @@ def upload_presigned_multipart_parts(
         for attempt in range(MULTIPART_PART_MAX_RETRIES + 1):
             try:
                 signed = presign_part(part_number)
-                part_length = signed.get("partSizeBytes", length)
+                part_length = signed.get("part_size_bytes", length)
                 headers = {
                     str(name): str(value)
                     for name, value in (signed.get("headers") or {}).items()

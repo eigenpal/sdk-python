@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Any, Optional, Tuple
 
-from eigenpal.errors import EigenpalError
+from eigenpal.errors import EigenPalError
 
 
 def is_file_input(value: Any) -> bool:
@@ -86,7 +86,7 @@ def inspect_upload_source(value: Any) -> UploadSource:
         raw_content = value["content"]
         content = bytes(raw_content) if isinstance(raw_content, bytearray) else raw_content
         if not isinstance(content, (bytes, bytearray)):
-            raise EigenpalError(
+            raise EigenPalError(
                 "File descriptors require bytes content, a path, or a seekable file object.",
                 status=0,
             )
@@ -105,7 +105,7 @@ def inspect_upload_source(value: Any) -> UploadSource:
     handle: IO[bytes] = value
     seekable = bool(getattr(handle, "seekable", lambda: False)())
     if not seekable:
-        raise EigenpalError(
+        raise EigenPalError(
             "Cannot multipart-resume a non-seekable stream; pass a path or seekable file object.",
             status=0,
         )
@@ -142,19 +142,19 @@ def read_part(source: UploadSource, start: int, length: int) -> bytes:
             handle.seek(start)
             data = handle.read(length)
         if len(data) != length:
-            raise EigenpalError(
+            raise EigenPalError(
                 f"Expected {length} bytes at offset {start}, read {len(data)}.",
                 status=0,
             )
         return data
     if source.handle is None:
-        raise EigenpalError("Upload source is missing readable bytes.", status=0)
+        raise EigenPalError("Upload source is missing readable bytes.", status=0)
     lock = source._lock or threading.Lock()
     with lock:
         source.handle.seek(start)
         data = source.handle.read(length)
     if len(data) != length:
-        raise EigenpalError(
+        raise EigenPalError(
             f"Expected {length} bytes at offset {start}, read {len(data)}.",
             status=0,
         )

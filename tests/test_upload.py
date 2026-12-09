@@ -1,4 +1,4 @@
-"""Unit tests for presigned-multipart upload retry and pool behavior."""
+"""Unit tests for presigned_multipart upload retry and pool behavior."""
 
 from __future__ import annotations
 
@@ -107,7 +107,7 @@ def test_pool_stops_waiting_on_sibling_parts_after_hard_failure() -> None:
             presign_part=lambda part_number: {
                 "url": f"https://storage.example/part-{part_number}",
                 "headers": {},
-                "partSizeBytes": 4,
+                "part_size_bytes": 4,
             },
             put_part=put_part,
             concurrency=4,

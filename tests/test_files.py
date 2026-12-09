@@ -12,16 +12,20 @@ import httpx
 import pytest
 import respx
 
-from eigenpal import EigenpalClient
+from eigenpal import EigenPalClient
 from eigenpal._upload import (
     expected_part_byte_length,
     part_is_authoritatively_complete,
     should_abort_multipart_upload_session,
     storage_upload_timeout,
 )
-from eigenpal.errors import EigenpalError
+from eigenpal.errors import EigenPalError
 
-from test_smoke import run_accepted
+
+
+def run_accepted(**overrides: object) -> dict[str, object]:
+    # A settled run, so client.run (which waits by default) answers in one call.
+    return {"id": "run_123", "type": "workflow", "finished": True, "state": "succeeded", **overrides}
 
 FIVE_GIB = 5 * 1024 * 1024 * 1024
 FIVE_MIB = 5 * 1024 * 1024
@@ -36,23 +40,23 @@ def test_five_gib_part_math_does_not_need_a_buffer() -> None:
 
 def test_missing_list_parts_size_is_incomplete() -> None:
     assert (
-        part_is_authoritatively_complete([{"partNumber": 1, "etag": '"e1"'}], 1, 4)
+        part_is_authoritatively_complete([{"part_number": 1, "etag": '"e1"'}], 1, 4)
         is False
     )
     assert (
         part_is_authoritatively_complete(
-            [{"partNumber": 1, "size": 4, "etag": '"e1"'}], 1, 4
+            [{"part_number": 1, "size": 4, "etag": '"e1"'}], 1, 4
         )
         is True
     )
 
 
-def test_storage_and_api_timeout_policies_differ(client: EigenpalClient) -> None:
-    api = client._http.timeout
-    storage = storage_upload_timeout(client.timeout_seconds)
-    assert api.read == client.timeout_seconds
-    assert api.write == client.timeout_seconds
-    assert storage.connect == client.timeout_seconds
+def test_storage_and_api_timeout_policies_differ(client: EigenPalClient) -> None:
+    api = client._core.http.timeout
+    storage = storage_upload_timeout(client._core.timeout)
+    assert api.read == client._core.timeout
+    assert api.write == client._core.timeout
+    assert storage.connect == client._core.timeout
     assert storage.read is None
     assert storage.write is None
     assert storage.write != api.write
@@ -60,12 +64,12 @@ def test_storage_and_api_timeout_policies_differ(client: EigenpalClient) -> None
 
 
 @pytest.fixture
-def client() -> EigenpalClient:
-    return EigenpalClient(api_key="eg_test_key", base_url="http://localhost:3000")
+def client() -> EigenPalClient:
+    return EigenPalClient(api_key="eg_test_key", base_url="http://localhost:3000")
 
 
 @respx.mock
-def test_file_download_follows_signed_storage_redirect(client: EigenpalClient) -> None:
+def test_file_download_follows_signed_storage_redirect(client: EigenPalClient) -> None:
     respx.get("http://localhost:3000/v1/files/file_123/content").mock(
         return_value=httpx.Response(
             302,
@@ -83,7 +87,7 @@ def test_file_download_follows_signed_storage_redirect(client: EigenpalClient) -
 
 @respx.mock
 def test_path_input_uploads_as_multipart(
-    tmp_path: Path, client: EigenpalClient
+    tmp_path: Path, client: EigenPalClient
 ) -> None:
     pdf = tmp_path / "contract.pdf"
     pdf.write_bytes(b"%PDF-1.4 fake content")
@@ -93,7 +97,7 @@ def test_path_input_uploads_as_multipart(
     )
 
     result = client.run(
-        {"type": "workflow", "id": "wf_xyz"},
+        "invoice",
         input={"contract_document": pdf, "language": "en"},
     )
 
@@ -107,19 +111,20 @@ def test_path_input_uploads_as_multipart(
     assert 'filename="contract.pdf"' in body
     # Scalar input rides in the canonical input JSON part; target is a top-level form field
     assert 'name="input"' in body
-    assert 'name="target"' in body
-    assert "workflows.wf_xyz" in body
+    assert 'name="automation"' in body
+    assert 'name="target"' not in body
+    assert "invoice" in body
     assert '"language": "en"' in body or '"language":"en"' in body
 
 
 @respx.mock
-def test_explicit_descriptor_with_raw_bytes(client: EigenpalClient) -> None:
+def test_explicit_descriptor_with_raw_bytes(client: EigenPalClient) -> None:
     route = respx.post("http://localhost:3000/v1/runs").mock(
         return_value=httpx.Response(202, json=run_accepted(id="exec_abc"))
     )
 
     client.run(
-        {"type": "workflow", "id": "wf_xyz"},
+        "invoice",
         input={
             "contract": {
                 "content": b"%PDF",
@@ -135,7 +140,7 @@ def test_explicit_descriptor_with_raw_bytes(client: EigenpalClient) -> None:
 
 
 @respx.mock
-def test_file_like_object_uploads(tmp_path: Path, client: EigenpalClient) -> None:
+def test_file_like_object_uploads(tmp_path: Path, client: EigenPalClient) -> None:
     fpath = tmp_path / "policy.txt"
     fpath.write_bytes(b"hello world")
 
@@ -144,7 +149,7 @@ def test_file_like_object_uploads(tmp_path: Path, client: EigenpalClient) -> Non
     )
 
     with fpath.open("rb") as f:
-        client.run("workflows.wf_xyz", input={"policy": f})
+        client.run("invoice", input={"policy": f})
 
     body = route.calls.last.request.content.decode("utf-8", errors="replace")
     assert 'name="files.policy"' in body
@@ -152,23 +157,42 @@ def test_file_like_object_uploads(tmp_path: Path, client: EigenpalClient) -> Non
 
 
 @respx.mock
-def test_no_files_uses_json(client: EigenpalClient) -> None:
+def test_no_files_uses_json(client: EigenPalClient) -> None:
     route = respx.post("http://localhost:3000/v1/runs").mock(
         return_value=httpx.Response(202, json=run_accepted(id="exec_abc"))
     )
 
-    client.run("workflows.wf_xyz", input={"language": "en"})
+    client.run("invoice", input={"language": "en"})
 
     request = route.calls.last.request
     assert request.headers["content-type"] == "application/json"
     assert json.loads(request.content) == {
-        "target": "workflows.wf_xyz",
+        "automation": "invoice",
+        "wait": 30,
         "input": {"language": "en"},
     }
 
 
 @respx.mock
-def test_files_upload_uses_required_file_part(client: EigenpalClient) -> None:
+def test_run_address_goes_in_the_body(client: EigenPalClient) -> None:
+    route = respx.post("http://localhost:3000/v1/runs").mock(
+        return_value=httpx.Response(201, json=run_accepted(id="exec_abc"))
+    )
+
+    client.run("finance/invoice@^1.4", wait=False)
+
+    request = route.calls.last.request
+    assert request.url.query == b""
+    assert json.loads(request.content) == {
+        "project": "finance",
+        "automation": "invoice",
+        "version": "^1.4",
+        "input": {},
+    }
+
+
+@respx.mock
+def test_files_upload_uses_required_file_part(client: EigenPalClient) -> None:
     respx.post("http://localhost:3000/v1/files/uploads").mock(
         return_value=httpx.Response(
             200,
@@ -179,7 +203,7 @@ def test_files_upload_uses_required_file_part(client: EigenpalClient) -> None:
             },
         )
     )
-    route = respx.post("http://localhost:3000/api/v1/files").mock(
+    route = respx.post("http://localhost:3000/v1/files").mock(
         return_value=httpx.Response(
             201, json={"id": "file_123", "filename": "input.txt"}
         )
@@ -190,7 +214,7 @@ def test_files_upload_uses_required_file_part(client: EigenpalClient) -> None:
     )
 
     assert route.called
-    assert result["id"] == "file_123"
+    assert result.id == "file_123"
     request = route.calls.last.request
     assert request.headers["content-type"].startswith("multipart/form-data; boundary=")
     body = request.content.decode("utf-8", errors="replace")
@@ -201,13 +225,13 @@ def test_files_upload_uses_required_file_part(client: EigenpalClient) -> None:
 
 @respx.mock
 def test_files_upload_uses_storage_direct_transport_without_api_auth(
-    client: EigenpalClient,
+    client: EigenPalClient,
 ) -> None:
     respx.post("http://localhost:3000/v1/files/uploads").mock(
         return_value=httpx.Response(
             200,
             json={
-                "transport": "presigned-put",
+                "transport": "presigned_put",
                 "uploadId": "fup_1",
                 "fileId": "file_1",
                 "url": "https://storage.example/pending",
@@ -235,13 +259,13 @@ def test_files_upload_uses_storage_direct_transport_without_api_auth(
         {"content": b"hello", "filename": "input.txt", "mime_type": "text/plain"}
     )
 
-    assert result["id"] == "file_1"
+    assert result.id == "file_1"
     assert storage.calls.last.request.headers.get("authorization") is None
     assert storage.calls.last.request.headers["content-type"] == "text/plain"
 
 
 @respx.mock
-def test_files_delete_accepts_empty_204(client: EigenpalClient) -> None:
+def test_files_delete_accepts_empty_204(client: EigenPalClient) -> None:
     route = respx.delete("http://localhost:3000/v1/files/file_123").mock(
         return_value=httpx.Response(204)
     )
@@ -253,7 +277,7 @@ def test_files_delete_accepts_empty_204(client: EigenpalClient) -> None:
 
 
 @respx.mock
-def test_files_upload_sends_idempotency_key(client: EigenpalClient) -> None:
+def test_files_upload_sends_idempotency_key(client: EigenPalClient) -> None:
     create = respx.post("http://localhost:3000/v1/files/uploads").mock(
         return_value=httpx.Response(
             200,
@@ -264,7 +288,7 @@ def test_files_upload_sends_idempotency_key(client: EigenpalClient) -> None:
             },
         )
     )
-    respx.post("http://localhost:3000/api/v1/files").mock(
+    respx.post("http://localhost:3000/v1/files").mock(
         return_value=httpx.Response(
             201, json={"id": "file_123", "filename": "input.txt"}
         )
@@ -285,7 +309,7 @@ def test_files_upload_sends_idempotency_key(client: EigenpalClient) -> None:
 
 
 @respx.mock
-def test_large_run_file_inputs_preupload_via_files(client: EigenpalClient) -> None:
+def test_large_run_file_inputs_preupload_via_files(client: EigenPalClient) -> None:
     large = b"x" * (5 * 1024 * 1024)
     respx.post("http://localhost:3000/v1/files/uploads").mock(
         return_value=httpx.Response(
@@ -297,7 +321,7 @@ def test_large_run_file_inputs_preupload_via_files(client: EigenpalClient) -> No
             },
         )
     )
-    respx.post("http://localhost:3000/api/v1/files").mock(
+    respx.post("http://localhost:3000/v1/files").mock(
         return_value=httpx.Response(
             201, json={"id": "file_large", "filename": "big.bin"}
         )
@@ -307,7 +331,7 @@ def test_large_run_file_inputs_preupload_via_files(client: EigenpalClient) -> No
     )
 
     client.run(
-        "workflows.wf_xyz",
+        "invoice",
         input={
             "document": {
                 "content": large,
@@ -321,7 +345,8 @@ def test_large_run_file_inputs_preupload_via_files(client: EigenpalClient) -> No
     request = run_route.calls.last.request
     assert request.headers["content-type"] == "application/json"
     assert json.loads(request.content) == {
-        "target": "workflows.wf_xyz",
+        "automation": "invoice",
+        "wait": 30,
         "input": {
             "document": {"$fileId": "file_large"},
             "language": "en",
@@ -332,12 +357,12 @@ def test_large_run_file_inputs_preupload_via_files(client: EigenpalClient) -> No
         for call in respx.calls
         if str(call.request.url).endswith("/v1/files/uploads")
     )
-    assert json.loads(create_call.request.content)["purpose"] == "run-input"
+    assert json.loads(create_call.request.content)["purpose"] == "run_input"
 
 
 @respx.mock
 def test_null_multipart_max_keeps_large_run_file_on_multipart() -> None:
-    client = EigenpalClient(
+    client = EigenPalClient(
         api_key="eg_test_key",
         base_url="http://localhost:3000",
         multipart_max_bytes=None,
@@ -347,7 +372,7 @@ def test_null_multipart_max_keeps_large_run_file_on_multipart() -> None:
     )
     try:
         client.run(
-            "workflows.wf_xyz",
+            "invoice",
             input={
                 "document": {
                     "content": b"x" * (5 * 1024 * 1024),
@@ -365,7 +390,7 @@ def test_null_multipart_max_keeps_large_run_file_on_multipart() -> None:
 
 
 @respx.mock
-def test_explicit_files_upload_omits_purpose(client: EigenpalClient) -> None:
+def test_explicit_files_upload_omits_purpose(client: EigenPalClient) -> None:
     create_route = respx.post("http://localhost:3000/v1/files/uploads").mock(
         return_value=httpx.Response(
             200,
@@ -376,7 +401,7 @@ def test_explicit_files_upload_omits_purpose(client: EigenpalClient) -> None:
             },
         )
     )
-    respx.post("http://localhost:3000/api/v1/files").mock(
+    respx.post("http://localhost:3000/v1/files").mock(
         return_value=httpx.Response(
             201, json={"id": "file_keep", "filename": "input.txt", "purpose": None}
         )
@@ -389,7 +414,7 @@ def test_explicit_files_upload_omits_purpose(client: EigenpalClient) -> None:
 
 @respx.mock
 def test_two_mid_size_files_preupload_enough_for_aggregate_budget(
-    client: EigenpalClient,
+    client: EigenPalClient,
 ) -> None:
     three_mib = b"x" * (3 * 1024 * 1024)
     respx.post("http://localhost:3000/v1/files/uploads").mock(
@@ -409,7 +434,7 @@ def test_two_mid_size_files_preupload_enough_for_aggregate_budget(
             201, json={"id": next(file_ids), "filename": "part.bin"}
         )
 
-    files_route = respx.post("http://localhost:3000/api/v1/files").mock(
+    files_route = respx.post("http://localhost:3000/v1/files").mock(
         side_effect=files_response
     )
     run_route = respx.post("http://localhost:3000/v1/runs").mock(
@@ -417,7 +442,7 @@ def test_two_mid_size_files_preupload_enough_for_aggregate_budget(
     )
 
     client.run(
-        "workflows.wf_xyz",
+        "invoice",
         input={
             "primary": {
                 "content": three_mib,
@@ -448,7 +473,7 @@ def test_two_mid_size_files_preupload_enough_for_aggregate_budget(
 
 
 @respx.mock
-def test_multiple_files_all_present(tmp_path: Path, client: EigenpalClient) -> None:
+def test_multiple_files_all_present(tmp_path: Path, client: EigenPalClient) -> None:
     a = tmp_path / "a.pdf"
     a.write_bytes(b"a")
     b = tmp_path / "b.pdf"
@@ -459,7 +484,7 @@ def test_multiple_files_all_present(tmp_path: Path, client: EigenpalClient) -> N
     )
 
     client.run(
-        {"type": "workflow", "id": "wf_xyz"}, input={"primary": a, "secondary": b}
+        "invoice", input={"primary": a, "secondary": b}
     )
 
     body = route.calls.last.request.content.decode("utf-8", errors="replace")
@@ -468,7 +493,7 @@ def test_multiple_files_all_present(tmp_path: Path, client: EigenpalClient) -> N
 
 
 @respx.mock
-def test_bytesio_uploads_with_default_filename(client: EigenpalClient) -> None:
+def test_bytesio_uploads_with_default_filename(client: EigenPalClient) -> None:
     route = respx.post("http://localhost:3000/v1/runs").mock(
         return_value=httpx.Response(202, json=run_accepted(id="exec_abc"))
     )
@@ -476,7 +501,7 @@ def test_bytesio_uploads_with_default_filename(client: EigenpalClient) -> None:
     buf = BytesIO(b"data")
     # BytesIO has no .name → falls back to "file"
     client.run(
-        {"type": "workflow", "id": "wf_xyz"},
+        "invoice",
         input={"contract": {"content": buf.getvalue(), "filename": "named.bin"}},
     )
 
@@ -486,7 +511,7 @@ def test_bytesio_uploads_with_default_filename(client: EigenpalClient) -> None:
 
 @respx.mock
 def test_files_upload_multipart_from_path_does_not_use_read_bytes(
-    tmp_path: Path, client: EigenpalClient
+    tmp_path: Path, client: EigenPalClient
 ) -> None:
     blob = tmp_path / "doc.bin"
     blob.write_bytes(b"abcdefghijkl")
@@ -496,7 +521,7 @@ def test_files_upload_multipart_from_path_does_not_use_read_bytes(
         return_value=httpx.Response(
             200,
             json={
-                "transport": "presigned-multipart",
+                "transport": "presigned_multipart",
                 "uploadId": "fup_mpu",
                 "fileId": "file_mpu",
                 "partSizeBytes": 5,
@@ -565,19 +590,19 @@ def test_files_upload_multipart_from_path_does_not_use_read_bytes(
     finally:
         Path.read_bytes = original  # type: ignore[method-assign]
 
-    assert result["id"] == "file_mpu"
+    assert result.id == "file_mpu"
     assert uploaded == {1, 2, 3}
 
 
 @respx.mock
-def test_files_upload_retries_part_with_fresh_url(client: EigenpalClient) -> None:
+def test_files_upload_retries_part_with_fresh_url(client: EigenPalClient) -> None:
     uploaded: set[int] = set()
     presigns = {"count": 0}
     respx.post("http://localhost:3000/v1/files/uploads").mock(
         return_value=httpx.Response(
             200,
             json={
-                "transport": "presigned-multipart",
+                "transport": "presigned_multipart",
                 "uploadId": "fup_retry",
                 "fileId": "file_retry",
                 "partSizeBytes": 4,
@@ -593,7 +618,7 @@ def test_files_upload_retries_part_with_fresh_url(client: EigenpalClient) -> Non
             200,
             json={
                 "parts": (
-                    [{"partNumber": 1, "size": 4, "etag": '"e1"'}] if uploaded else []
+                    [{"part_number": 1, "size": 4, "etag": '"e1"'}] if uploaded else []
                 )
             },
         )
@@ -626,19 +651,19 @@ def test_files_upload_retries_part_with_fresh_url(client: EigenpalClient) -> Non
     result = client.files.upload(
         {"content": b"note", "filename": "note.txt", "mime_type": "text/plain"}
     )
-    assert result["id"] == "file_retry"
+    assert result.id == "file_retry"
     assert presigns["count"] == 2
 
 
 @respx.mock
 def test_files_upload_aborts_after_unrecoverable_part_failure(
-    client: EigenpalClient,
+    client: EigenPalClient,
 ) -> None:
     respx.post("http://localhost:3000/v1/files/uploads").mock(
         return_value=httpx.Response(
             200,
             json={
-                "transport": "presigned-multipart",
+                "transport": "presigned_multipart",
                 "uploadId": "fup_abort",
                 "fileId": "file_abort",
                 "partSizeBytes": 4,
@@ -674,14 +699,14 @@ def test_files_upload_aborts_after_unrecoverable_part_failure(
 
 @respx.mock
 def test_files_upload_complete_failure_preserves_session_and_parts(
-    client: EigenpalClient,
+    client: EigenPalClient,
 ) -> None:
     uploaded: set[int] = set()
     respx.post("http://localhost:3000/v1/files/uploads").mock(
         return_value=httpx.Response(
             200,
             json={
-                "transport": "presigned-multipart",
+                "transport": "presigned_multipart",
                 "uploadId": "fup_complete_fail",
                 "fileId": "file_complete_fail",
                 "partSizeBytes": 4,
@@ -697,7 +722,7 @@ def test_files_upload_complete_failure_preserves_session_and_parts(
             200,
             json={
                 "parts": (
-                    [{"partNumber": 1, "size": 4, "etag": '"e1"'}] if uploaded else []
+                    [{"part_number": 1, "size": 4, "etag": '"e1"'}] if uploaded else []
                 )
             },
         )
@@ -731,7 +756,7 @@ def test_files_upload_complete_failure_preserves_session_and_parts(
     ).mock(return_value=httpx.Response(200, json={"aborted": True}))
 
     with pytest.raises(
-        EigenpalError, match="remain stored for fup_complete_fail.*retry complete"
+        EigenPalError, match="remain stored for fup_complete_fail.*retry complete"
     ):
         client.files.upload({"content": b"note", "filename": "note.txt"})
     assert not abort.called
@@ -739,13 +764,13 @@ def test_files_upload_complete_failure_preserves_session_and_parts(
 
 
 @respx.mock
-def test_files_upload_reuploads_listed_part_without_size(client: EigenpalClient) -> None:
+def test_files_upload_reuploads_listed_part_without_size(client: EigenPalClient) -> None:
     uploaded: set[int] = set()
     respx.post("http://localhost:3000/v1/files/uploads").mock(
         return_value=httpx.Response(
             200,
             json={
-                "transport": "presigned-multipart",
+                "transport": "presigned_multipart",
                 "uploadId": "fup_nosize",
                 "fileId": "file_nosize",
                 "partSizeBytes": 4,
@@ -761,7 +786,7 @@ def test_files_upload_reuploads_listed_part_without_size(client: EigenpalClient)
             200,
             json={
                 "parts": (
-                    [{"partNumber": 1, "size": 4, "etag": '"e1"'}]
+                    [{"part_number": 1, "size": 4, "etag": '"e1"'}]
                     if uploaded
                     else [{"partNumber": 1, "etag": '"e1"'}]
                 )
@@ -788,13 +813,13 @@ def test_files_upload_reuploads_listed_part_without_size(client: EigenpalClient)
     )
 
     result = client.files.upload({"content": b"note", "filename": "note.txt"})
-    assert result["id"] == "file_nosize"
+    assert result.id == "file_nosize"
     assert storage.call_count == 1
 
 
 @respx.mock
 def test_files_upload_uses_storage_timeout_not_api_timeout(
-    client: EigenpalClient, monkeypatch: pytest.MonkeyPatch
+    client: EigenPalClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     captured: list[object] = []
     original_put = httpx.put
@@ -809,7 +834,7 @@ def test_files_upload_uses_storage_timeout_not_api_timeout(
         return_value=httpx.Response(
             200,
             json={
-                "transport": "presigned-multipart",
+                "transport": "presigned_multipart",
                 "uploadId": "fup_timeout",
                 "fileId": "file_timeout",
                 "partSizeBytes": 4,
@@ -825,7 +850,7 @@ def test_files_upload_uses_storage_timeout_not_api_timeout(
             200,
             json={
                 "parts": (
-                    [{"partNumber": 1, "size": 4, "etag": '"e1"'}] if uploaded else []
+                    [{"part_number": 1, "size": 4, "etag": '"e1"'}] if uploaded else []
                 )
             },
         )
@@ -855,12 +880,12 @@ def test_files_upload_uses_storage_timeout_not_api_timeout(
         assert isinstance(timeout, httpx.Timeout)
         assert timeout.write is None
         assert timeout.read is None
-        assert timeout.connect == client.timeout_seconds
-    assert client._http.timeout.write == client.timeout_seconds
-    assert client._http.timeout.read == client.timeout_seconds
+        assert timeout.connect == client._core.timeout
+    assert client._core.http.timeout.write == client._core.timeout
+    assert client._core.http.timeout.read == client._core.timeout
 
 
-def test_non_seekable_stream_is_rejected(client: EigenpalClient) -> None:
+def test_non_seekable_stream_is_rejected(client: EigenPalClient) -> None:
     class NonSeekable:
         name = "pipe.bin"
 
@@ -870,13 +895,13 @@ def test_non_seekable_stream_is_rejected(client: EigenpalClient) -> None:
         def seekable(self) -> bool:
             return False
 
-    with pytest.raises(EigenpalError, match="non-seekable"):
+    with pytest.raises(EigenPalError, match="non-seekable"):
         client.files.upload(NonSeekable())  # type: ignore[arg-type]
 
 
 @respx.mock
 def test_files_upload_http_chunked_from_path(
-    tmp_path: Path, client: EigenpalClient
+    tmp_path: Path, client: EigenPalClient
 ) -> None:
     blob = tmp_path / "notes.txt"
     blob.write_bytes(b"abcdefghijkl")
@@ -886,7 +911,7 @@ def test_files_upload_http_chunked_from_path(
         return_value=httpx.Response(
             200,
             json={
-                "transport": "http-chunked",
+                "transport": "http_chunked",
                 "uploadId": "fup_chunk",
                 "fileId": "file_chunk",
                 "chunkSizeBytes": 5,
@@ -916,5 +941,5 @@ def test_files_upload_http_chunked_from_path(
     )
 
     result = client.files.upload(blob)
-    assert result["id"] == "file_chunk"
+    assert result.id == "file_chunk"
     assert chunk_puts == [0, 1, 2]
