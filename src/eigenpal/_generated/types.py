@@ -1700,8 +1700,8 @@ class ProjectStatusLive1Detected1ProblemsItem(Model):
     message: str
     file: Optional[str]
     line: Optional[int]
-    source: Literal["build", "evals", "dataset"]
-    """A compile error of the latest build, an eval suite that does not load, or a dataset error."""
+    source: Literal["build", "evals", "dataset", "live"]
+    """A compile error of the latest build, an eval suite that does not load, a dataset error, or live: the live build holds the automation but it did not go live here."""
     automation: Optional[ProjectStatusLive1Detected1ProblemsItemAutomation1]
     """The automation the problem belongs to; null for a problem of the project as a whole."""
 
