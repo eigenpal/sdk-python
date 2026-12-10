@@ -1274,6 +1274,17 @@ MODELS: Dict[str, Tuple[Any, ...]] = {
         {"transport": "http_chunked"},
         None,
     ),
+    "IssuedWebhookCredential": (
+        {
+            "kind": ("kind", None),
+            "token": ("token", None),
+            "path": ("path", None),
+            "secret": ("secret", None),
+        },
+        frozenset({"kind"}),
+        {},
+        None,
+    ),
     "ModelList": (
         {
             "data": ("data", ("list", "PublicModel")),
@@ -2628,6 +2639,14 @@ MODELS: Dict[str, Tuple[Any, ...]] = {
         {},
         None,
     ),
+    "RotateWebhookCredentialRequest": (
+        {
+            "kind": ("kind", None),
+        },
+        frozenset({"kind"}),
+        {},
+        None,
+    ),
     "Run": (
         {
             "id": ("id", None),
@@ -3243,11 +3262,12 @@ MODELS: Dict[str, Tuple[Any, ...]] = {
             "queuedMs": ("queued_ms", None),
             "sandboxWaitMs": ("sandbox_wait_ms", None),
             "waitingForSandbox": ("waiting_for_sandbox", None),
+            "waitingForWorker": ("waiting_for_worker", None),
             "reviewWaitMs": ("review_wait_ms", None),
             "reviewWaitSince": ("review_wait_since", None),
             "cancelRequestedAt": ("cancel_requested_at", None),
         },
-        frozenset({"createdAt", "startedAt", "completedAt", "durationMs", "elapsedMs", "queuedMs", "sandboxWaitMs", "waitingForSandbox", "reviewWaitMs", "reviewWaitSince", "cancelRequestedAt"}),
+        frozenset({"createdAt", "startedAt", "completedAt", "durationMs", "elapsedMs", "queuedMs", "sandboxWaitMs", "waitingForSandbox", "waitingForWorker", "reviewWaitMs", "reviewWaitSince", "cancelRequestedAt"}),
         {},
         None,
     ),
@@ -3337,6 +3357,23 @@ MODELS: Dict[str, Tuple[Any, ...]] = {
             "cacheWrite": ("cache_write", None),
         },
         frozenset({"input", "output", "cacheRead", "cacheWrite"}),
+        {},
+        None,
+    ),
+    "SetWebhookSigningSecretRequest": (
+        {
+            "secret": ("secret", None),
+            "graceSeconds": ("grace_seconds", None),
+        },
+        frozenset({"secret"}),
+        {},
+        None,
+    ),
+    "SetWebhookVerifyTokenRequest": (
+        {
+            "token": ("token", None),
+        },
+        frozenset({"token"}),
         {},
         None,
     ),
@@ -3434,6 +3471,33 @@ MODELS: Dict[str, Tuple[Any, ...]] = {
             "slug": ("slug", None),
         },
         frozenset({"id", "slug"}),
+        {},
+        None,
+    ),
+    "WebhookCredentials": (
+        {
+            "bearer": ("bearer", None),
+            "url": ("url", None),
+            "signingSecret": ("signing_secret", None),
+            "previousSigningSecretExpiresAt": ("previous_signing_secret_expires_at", None),
+            "verifyToken": ("verify_token", None),
+            "ownerId": ("owner_id", None),
+            "configured": ("configured", None),
+        },
+        frozenset({"bearer", "url", "signingSecret", "previousSigningSecretExpiresAt", "verifyToken", "ownerId", "configured"}),
+        {},
+        None,
+    ),
+    "WebhookCredentialStatus": (
+        {
+            "bearer": ("bearer", None),
+            "url": ("url", None),
+            "signingSecret": ("signing_secret", None),
+            "previousSigningSecretExpiresAt": ("previous_signing_secret_expires_at", None),
+            "verifyToken": ("verify_token", None),
+            "ownerId": ("owner_id", None),
+        },
+        frozenset({"bearer", "url", "signingSecret", "previousSigningSecretExpiresAt", "verifyToken", "ownerId"}),
         {},
         None,
     ),

@@ -734,6 +734,134 @@ class VariablesResource:
         )
 
 
+class WebhooksSigningSecretResource:
+    def __init__(self, core: Core, impls: Dict[str, Any]) -> None:
+        self._core = core
+
+    def set(
+        self,
+        automation: str,
+        *,
+        secret: str,
+        grace_seconds: Optional[int] = None,
+    ) -> t.WebhookCredentialStatus:
+        """Store the sender's signing secret (from @file or stdin, never the command line). It is never shown again.
+
+        CLI: `eigenpal webhooks signing-secret set <automation> [@file|-]`
+        Route: `PUT /v1/automations/{id}/webhook/signing-secret`
+        """
+        return self._core.request(
+            "automations.webhook.signingSecret.set",
+            path={"id": automation},
+            body={"secret": secret, "grace_seconds": grace_seconds},
+        )
+
+    def clear(
+        self,
+        automation: str,
+    ) -> t.WebhookCredentialStatus:
+        """Clear the signing secret. Signed requests fail until a new one is set.
+
+        CLI: `eigenpal webhooks signing-secret clear <automation>`
+        Route: `DELETE /v1/automations/{id}/webhook/signing-secret`
+        """
+        return self._core.request(
+            "automations.webhook.signingSecret.clear",
+            path={"id": automation},
+        )
+
+
+class WebhooksVerifyTokenResource:
+    def __init__(self, core: Core, impls: Dict[str, Any]) -> None:
+        self._core = core
+
+    def set(
+        self,
+        automation: str,
+        *,
+        token: str,
+    ) -> t.WebhookCredentialStatus:
+        """Store the verify token a query handshake must present (Meta hub.verify_token), from @file or stdin.
+
+        CLI: `eigenpal webhooks verify-token set <automation> [@file|-]`
+        Route: `PUT /v1/automations/{id}/webhook/verify-token`
+        """
+        return self._core.request(
+            "automations.webhook.verifyToken.set",
+            path={"id": automation},
+            body={"token": token},
+        )
+
+    def clear(
+        self,
+        automation: str,
+    ) -> t.WebhookCredentialStatus:
+        """Clear the verify token. Handshakes that need it fail until a new one is set.
+
+        CLI: `eigenpal webhooks verify-token clear <automation>`
+        Route: `DELETE /v1/automations/{id}/webhook/verify-token`
+        """
+        return self._core.request(
+            "automations.webhook.verifyToken.clear",
+            path={"id": automation},
+        )
+
+
+class WebhooksResource:
+    def __init__(self, core: Core, impls: Dict[str, Any]) -> None:
+        self._core = core
+        self.signing_secret = WebhooksSigningSecretResource(core, impls)
+        self.verify_token = WebhooksVerifyTokenResource(core, impls)
+
+    def get(
+        self,
+        automation: str,
+    ) -> t.WebhookCredentials:
+        """Which credentials a workflow's webhook has and who its runs act as. Values are never shown.
+
+        CLI: `eigenpal webhooks get <automation>`
+        Route: `GET /v1/automations/{id}/webhook`
+        """
+        return self._core.request(
+            "automations.webhook.get",
+            path={"id": automation},
+        )
+
+    def rotate(
+        self,
+        automation: str,
+        *,
+        kind: Literal["bearer", "url"],
+    ) -> t.IssuedWebhookCredential:
+        """Create the secret URL or bearer secret of a webhook, or replace it. The new value is printed once.
+
+        CLI: `eigenpal webhooks rotate <automation>`
+        Route: `POST /v1/automations/{id}/webhook`
+        """
+        return self._core.request(
+            "automations.webhook.rotate",
+            path={"id": automation},
+            body={"kind": kind},
+        )
+
+    def revoke(
+        self,
+        automation: str,
+        *,
+        kind: Optional[Literal["bearer", "url"]] = None,
+    ) -> t.WebhookCredentialStatus:
+        """Revoke the secret URL, the bearer secret, or both (without --kind).
+
+        CLI: `eigenpal webhooks revoke <automation>`
+        Route: `DELETE /v1/automations/{id}/webhook`
+        """
+        return self._core.request(
+            "automations.webhook.revoke",
+            path={"id": automation},
+            query={"kind": kind},
+        )
+
+
 class ModelsResource:
     def __init__(self, core: Core, impls: Dict[str, Any]) -> None:
         self._core = core
@@ -976,6 +1104,7 @@ class EigenPalClientBase(ABC):
         self.datasets = DatasetsResource(core, impls)
         self.reviews = ReviewsResource(core, impls)
         self.variables = VariablesResource(core, impls)
+        self.webhooks = WebhooksResource(core, impls)
         self.models = ModelsResource(core, impls)
         self.email_servers: EmailServers = impls["EmailServersResource"](core, impls)
         self.routes = RoutesResource(core, impls)

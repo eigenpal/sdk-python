@@ -1069,6 +1069,17 @@ class HttpChunkedFileUploadSession(Model):
     max_file_size_bytes: int
 
 
+class IssuedWebhookCredential(Model):
+    kind: Literal["bearer", "url"]
+    """`url`: a secret URL (`/api/hooks/ephk_...`), the URL is the credential. `bearer`: a secret sent as `Authorization: Bearer`."""
+    token: Optional[str] = None
+    """The secret URL token (kind `url`)."""
+    path: Optional[str] = None
+    """Where senders POST (kind `url`): `/api/hooks/<token>`."""
+    secret: Optional[str] = None
+    """The bearer secret (kind `bearer`)."""
+
+
 class ModelList(Model):
     data: List[PublicModel]
     next_cursor: Optional[str]
@@ -2197,6 +2208,11 @@ class ReviewTaskDetailDecisionsItem(Model):
     version: int
 
 
+class RotateWebhookCredentialRequest(Model):
+    kind: Literal["bearer", "url"]
+    """`url`: a secret URL (`/api/hooks/ephk_...`), the URL is the credential. `bearer`: a secret sent as `Authorization: Bearer`."""
+
+
 class Run(Model):
     id: str
     kind: Literal["workflow", "agent"]
@@ -2759,6 +2775,8 @@ class RunTiming(Model):
     """Of the time since `startedAt`, how long the run waited for a code sandbox because all were busy (the ongoing wait included). Part of `queuedMs`, not of `durationMs`; 0 when it never waited."""
     waiting_for_sandbox: bool
     """True while the run is back in the queue for a code sandbox; its status stays `running`."""
+    waiting_for_worker: bool
+    """True while the run is `queued` and no worker is running to pick it up, for example while EigenPal is being updated. It stays queued and starts when a worker is back."""
     review_wait_ms: float
     """Of the time since `startedAt`, how long people held the run at a review (the open review included). Not part of `durationMs`; 0 when no review held it."""
     review_wait_since: Optional[str]
@@ -2837,6 +2855,18 @@ class RunUsageChildRunsTokens(Model):
     output: float
     cache_read: float
     cache_write: float
+
+
+class SetWebhookSigningSecretRequest(Model):
+    secret: str
+    """The signing secret exactly as the sender shows it (16 characters or more)."""
+    grace_seconds: Optional[int] = None
+    """How long the replaced secret keeps verifying, in seconds (0 to 604800). Default 86400."""
+
+
+class SetWebhookVerifyTokenRequest(Model):
+    token: str
+    """The verify token the sender presents in its handshake (Meta hub.verify_token)."""
 
 
 TestEmailServerResponse = Union["TestEmailServerResponse1", "TestEmailServerResponse2"]
@@ -2918,6 +2948,38 @@ class VariableSetResponse(Model):
 class VariableSetResponseProject1(Model):
     id: str
     slug: str
+
+
+class WebhookCredentials(Model):
+    bearer: bool
+    """A bearer secret exists."""
+    url: bool
+    """A secret URL exists."""
+    signing_secret: bool
+    """A signing secret is stored."""
+    previous_signing_secret_expires_at: Optional[str]
+    """Until when the replaced signing secret still verifies, or null."""
+    verify_token: bool
+    """A verify token for query handshakes is set."""
+    owner_id: Optional[str]
+    """Who runs act as: the person or service account that last created, rotated or set a credential."""
+    configured: bool
+    """A secret URL, bearer secret or signing secret exists."""
+
+
+class WebhookCredentialStatus(Model):
+    bearer: bool
+    """A bearer secret exists."""
+    url: bool
+    """A secret URL exists."""
+    signing_secret: bool
+    """A signing secret is stored."""
+    previous_signing_secret_expires_at: Optional[str]
+    """Until when the replaced signing secret still verifies, or null."""
+    verify_token: bool
+    """A verify token for query handshakes is set."""
+    owner_id: Optional[str]
+    """Who runs act as: the person or service account that last created, rotated or set a credential."""
 
 
 class WorkflowEvaluatorConfig(Model):
