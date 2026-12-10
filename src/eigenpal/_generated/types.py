@@ -2383,7 +2383,7 @@ class RunDebug(Model):
     observability: Optional[ExecutionObservability]
     """Execution phase timeline and structured failure."""
     trace_id: Optional[str] = None
-    """Workflow trace id for span lookup (workflow runs only)."""
+    """Trace id of the run, for span lookup (`GET /api/spans?traceId=`). Null on agent runs from before agent spans were recorded."""
 
 
 class RunError(Model):
