@@ -2916,7 +2916,7 @@ class VariableSetBody(Model):
     value: Optional[str] = None
     """The value. For a secret it is stored encrypted and never returned. Send it in the body, never in a URL. Required to create a variable; a replace without it keeps the value (to change only the description or availableToDrafts)."""
     secret: Optional[bool] = None
-    """Store it as a secret. Default false for a new variable; kept on a replace."""
+    """Store it as a secret: encrypted, never returned, masked in run records. Send it on every create: true for a token, key, password or other credential, false for a plain value anyone who can see workflows can read. A create without it is stored plain, as before, and the response carries a `secret_choice_missing` warning. A replace keeps it when absent; true on a plain variable converts it to a secret in place (same name and scope, so references keep working)."""
     type: Optional[Literal["string", "number", "boolean"]] = None
     """Default string for a new variable; kept on a replace. Secrets are strings."""
     description: Optional[str] = None
@@ -2943,11 +2943,19 @@ class VariableSetResponse(Model):
     """The variable did not exist before."""
     changed: bool
     """Something changed (false when it was already so)."""
+    warnings: List[VariableSetResponseWarningsItem]
+    """Advice about this write; empty when there is none."""
 
 
 class VariableSetResponseProject1(Model):
     id: str
     slug: str
+
+
+class VariableSetResponseWarningsItem(Model):
+    code: Literal["secret_choice_missing"]
+    """secret_choice_missing: created without `secret`, so it was stored as a plain variable. Send `secret` on every create."""
+    message: str
 
 
 class WebhookCredentials(Model):

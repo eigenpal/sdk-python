@@ -3460,8 +3460,9 @@ MODELS: Dict[str, Tuple[Any, ...]] = {
             "updatedBy": ("updated_by", None),
             "created": ("created", None),
             "changed": ("changed", None),
+            "warnings": ("warnings", ("list", "VariableSetResponseWarningsItem")),
         },
-        frozenset({"id", "name", "type", "secret", "value", "description", "availableToDrafts", "scope", "project", "updatedAt", "updatedBy", "created", "changed"}),
+        frozenset({"id", "name", "type", "secret", "value", "description", "availableToDrafts", "scope", "project", "updatedAt", "updatedBy", "created", "changed", "warnings"}),
         {},
         None,
     ),
@@ -3472,6 +3473,15 @@ MODELS: Dict[str, Tuple[Any, ...]] = {
         },
         frozenset({"id", "slug"}),
         {},
+        None,
+    ),
+    "VariableSetResponseWarningsItem": (
+        {
+            "code": ("code", None),
+            "message": ("message", None),
+        },
+        frozenset({"code", "message"}),
+        {"code": "secret_choice_missing"},
         None,
     ),
     "WebhookCredentials": (
