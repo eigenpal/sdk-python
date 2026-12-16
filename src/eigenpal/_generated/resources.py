@@ -69,15 +69,65 @@ class ProjectsResource:
         )
 
 
-class AutomationsResource:
+class AutomationsEmailResource:
     def __init__(self, core: Core, impls: Dict[str, Any]) -> None:
         self._core = core
 
     def list(
         self,
+        automation: str,
+        *,
+        project: Optional[str] = None,
+    ) -> Page[t.AutomationEmailAddress]:
+        """List the email addresses of an automation
+
+        Read the full delivery address, sender policy and status of each alias held by an agent or workflow.
+        Route: `GET /v1/automations/{id}/email`
+
+        Returns a page; iterate it for every item.
+        """
+        return self._core.page(
+            "automations.email.list",
+            path={"id": automation},
+            project=project,
+            project_in="query",
+            list_key="data",
+            paging="none",
+        )
+
+    def deliveries(
+        self,
+        automation: str,
+        address_id: str,
+        *,
+        project: Optional[str] = None,
+    ) -> t.EmailDeliveryList:
+        """List the latest emails to one address
+
+        Inspect the last ten deliveries to an address from the email list, including refusals and run ids.
+        Route: `GET /v1/automations/{id}/email/{addressId}/deliveries`
+        """
+        return self._core.request(
+            "automations.email.deliveries",
+            path={"id": automation, "addressId": address_id},
+            project=project,
+            project_in="query",
+        )
+
+
+class AutomationsResource:
+    def __init__(self, core: Core, impls: Dict[str, Any]) -> None:
+        self._core = core
+        self.email = AutomationsEmailResource(core, impls)
+
+    def list(
+        self,
         *,
         search: Optional[str] = None,
+        name: Optional[str] = None,
         kind: Optional[Literal["workflow", "agent"]] = None,
+        folder_id: Optional[str] = None,
+        status: Optional[Literal["active", "archived", "all"]] = None,
         limit: Optional[int] = None,
         cursor: Optional[str] = None,
         project: Optional[str] = None,
@@ -93,7 +143,10 @@ class AutomationsResource:
             "automations.list",
             query={
             "search": search,
+            "name": name,
             "kind": kind,
+            "folderId": folder_id,
+            "status": status,
             "limit": limit,
             "cursor": cursor,
         },
@@ -106,6 +159,9 @@ class AutomationsResource:
     def get(
         self,
         automation: str,
+        *,
+        version: Optional[str] = None,
+        project: Optional[str] = None,
     ) -> t.AutomationDetail:
         """An automation: inputs, output schema, variables, dataset and a ready run command.
 
@@ -115,6 +171,9 @@ class AutomationsResource:
         return self._core.request(
             "automations.get",
             path={"id": automation},
+            query={"version": version},
+            project=project,
+            project_in="query",
         )
 
 
@@ -132,8 +191,8 @@ class RunsResource(ABC):
         trigger: Optional[List[Literal["api", "cli", "manual", "webhook", "email", "eval", "workflow"]]] = None,
         triggered_by: Optional[List[str]] = None,
         batch_id: Optional[str] = None,
-        example_id: Optional[str] = None,
-        example_id_contains: Optional[str] = None,
+        example: Optional[str] = None,
+        example_contains: Optional[str] = None,
         has_example: Optional[bool] = None,
         created_after: Optional[str] = None,
         created_before: Optional[str] = None,
@@ -178,8 +237,8 @@ class RunsResource(ABC):
             "trigger": trigger,
             "triggeredBy": triggered_by,
             "batchId": batch_id,
-            "exampleId": example_id,
-            "exampleIdContains": example_id_contains,
+            "example": example,
+            "exampleContains": example_contains,
             "hasExample": has_example,
             "createdAfter": created_after,
             "createdBefore": created_before,
@@ -217,6 +276,7 @@ class RunsResource(ABC):
         run: str,
         *,
         expand: Optional[List[Literal["input", "usage", "steps", "debug"]]] = None,
+        try_: Optional[int] = None,
         wait: bool = False,
         timeout: Optional[float] = None,
     ) -> t.Run:
@@ -230,7 +290,7 @@ class RunsResource(ABC):
         return self._core.request(
             "runs.get",
             path={"id": run},
-            query={"expand": expand},
+            query={"expand": expand, "try": try_},
             wait=Wait(enabled=wait, poll="runs.get", field="state", final=("succeeded", "failed", "cancelled", "waiting",), timeout=timeout),
         )
 
@@ -528,7 +588,7 @@ class ReviewsResource:
     def list(
         self,
         *,
-        automation_id: Optional[str] = None,
+        automation: Optional[str] = None,
         status: Optional[Literal["pending", "approved", "rejected", "cancelled", "all"]] = None,
         waiting_before: Optional[str] = None,
         limit: Optional[int] = None,
@@ -545,7 +605,7 @@ class ReviewsResource:
         return self._core.page(
             "humanReviews.list",
             query={
-            "automationId": automation_id,
+            "automation": automation,
             "status": status,
             "waitingBefore": waiting_before,
             "limit": limit,
@@ -744,6 +804,7 @@ class WebhooksSigningSecretResource:
         *,
         secret: str,
         grace_seconds: Optional[int] = None,
+        project: Optional[str] = None,
     ) -> t.WebhookCredentialStatus:
         """Store the sender's signing secret (from @file or stdin, never the command line). It is never shown again.
 
@@ -754,11 +815,15 @@ class WebhooksSigningSecretResource:
             "automations.webhook.signingSecret.set",
             path={"id": automation},
             body={"secret": secret, "grace_seconds": grace_seconds},
+            project=project,
+            project_in="query",
         )
 
     def clear(
         self,
         automation: str,
+        *,
+        project: Optional[str] = None,
     ) -> t.WebhookCredentialStatus:
         """Clear the signing secret. Signed requests fail until a new one is set.
 
@@ -768,6 +833,8 @@ class WebhooksSigningSecretResource:
         return self._core.request(
             "automations.webhook.signingSecret.clear",
             path={"id": automation},
+            project=project,
+            project_in="query",
         )
 
 
@@ -780,6 +847,7 @@ class WebhooksVerifyTokenResource:
         automation: str,
         *,
         token: str,
+        project: Optional[str] = None,
     ) -> t.WebhookCredentialStatus:
         """Store the verify token a query handshake must present (Meta hub.verify_token), from @file or stdin.
 
@@ -790,11 +858,15 @@ class WebhooksVerifyTokenResource:
             "automations.webhook.verifyToken.set",
             path={"id": automation},
             body={"token": token},
+            project=project,
+            project_in="query",
         )
 
     def clear(
         self,
         automation: str,
+        *,
+        project: Optional[str] = None,
     ) -> t.WebhookCredentialStatus:
         """Clear the verify token. Handshakes that need it fail until a new one is set.
 
@@ -804,6 +876,8 @@ class WebhooksVerifyTokenResource:
         return self._core.request(
             "automations.webhook.verifyToken.clear",
             path={"id": automation},
+            project=project,
+            project_in="query",
         )
 
 
@@ -816,8 +890,10 @@ class WebhooksResource:
     def get(
         self,
         automation: str,
+        *,
+        project: Optional[str] = None,
     ) -> t.WebhookCredentials:
-        """Which credentials a workflow's webhook has and who its runs act as. Values are never shown.
+        """Which credentials the webhook of a workflow or agent has and who its runs act as. Values are never shown.
 
         CLI: `eigenpal webhooks get <automation>`
         Route: `GET /v1/automations/{id}/webhook`
@@ -825,6 +901,8 @@ class WebhooksResource:
         return self._core.request(
             "automations.webhook.get",
             path={"id": automation},
+            project=project,
+            project_in="query",
         )
 
     def rotate(
@@ -832,6 +910,7 @@ class WebhooksResource:
         automation: str,
         *,
         kind: Literal["bearer", "url"],
+        project: Optional[str] = None,
     ) -> t.IssuedWebhookCredential:
         """Create the secret URL or bearer secret of a webhook, or replace it. The new value is printed once.
 
@@ -842,6 +921,8 @@ class WebhooksResource:
             "automations.webhook.rotate",
             path={"id": automation},
             body={"kind": kind},
+            project=project,
+            project_in="query",
         )
 
     def revoke(
@@ -849,6 +930,7 @@ class WebhooksResource:
         automation: str,
         *,
         kind: Optional[Literal["bearer", "url"]] = None,
+        project: Optional[str] = None,
     ) -> t.WebhookCredentialStatus:
         """Revoke the secret URL, the bearer secret, or both (without --kind).
 
@@ -859,6 +941,46 @@ class WebhooksResource:
             "automations.webhook.revoke",
             path={"id": automation},
             query={"kind": kind},
+            project=project,
+            project_in="query",
+        )
+
+    def deliveries(
+        self,
+        automation: str,
+        *,
+        project: Optional[str] = None,
+    ) -> t.WebhookDeliveryList:
+        """List the latest webhook deliveries
+
+        Inspect the last 50 webhook deliveries. Requires Editor access.
+        Route: `GET /v1/automations/{id}/webhook/deliveries`
+        """
+        return self._core.request(
+            "automations.webhook.deliveries",
+            path={"id": automation},
+            project=project,
+            project_in="query",
+        )
+
+    def test(
+        self,
+        automation: str,
+        *,
+        body: t.WebhookTestBody,
+        project: Optional[str] = None,
+    ) -> t.WebhookTestEventResult:
+        """Send a test event to the webhook
+
+        Send a JSON event as the caller. A matching event starts a real run. Requires Manager access.
+        Route: `POST /v1/automations/{id}/webhook/test`
+        """
+        return self._core.request(
+            "automations.webhook.test",
+            path={"id": automation},
+            body=body,
+            project=project,
+            project_in="query",
         )
 
 

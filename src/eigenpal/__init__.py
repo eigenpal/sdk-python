@@ -1,6 +1,6 @@
 """Official Python SDK for the EigenPal API.
 
-Every method mirrors a CLI command and calls the same route (``docs/reference.md``)::
+See ``docs/reference.md`` for routes and matching CLI commands::
 
     from pathlib import Path
     from eigenpal import EigenPalClient

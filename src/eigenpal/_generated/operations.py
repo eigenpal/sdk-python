@@ -72,6 +72,20 @@ OPERATIONS: Dict[str, Dict[str, Any]] = {
         "body": "DatasetReviewItemUpdateBody",
         "response": "DatasetReviewItem",
     },
+    "automations.email.deliveries": {
+        "method": "GET",
+        "path": "/v1/automations/{id}/email/{addressId}/deliveries",
+        "idempotent": True,
+        "body": None,
+        "response": "EmailDeliveryList",
+    },
+    "automations.email.list": {
+        "method": "GET",
+        "path": "/v1/automations/{id}/email",
+        "idempotent": True,
+        "body": None,
+        "response": "AutomationEmailAddressList",
+    },
     "automations.evaluators.get": {
         "method": "GET",
         "path": "/v1/automations/{id}/evaluators",
@@ -135,6 +149,13 @@ OPERATIONS: Dict[str, Dict[str, Any]] = {
         "body": None,
         "response": "AutomationList",
     },
+    "automations.webhook.deliveries": {
+        "method": "GET",
+        "path": "/v1/automations/{id}/webhook/deliveries",
+        "idempotent": True,
+        "body": None,
+        "response": "WebhookDeliveryList",
+    },
     "automations.webhook.get": {
         "method": "GET",
         "path": "/v1/automations/{id}/webhook",
@@ -169,6 +190,13 @@ OPERATIONS: Dict[str, Dict[str, Any]] = {
         "idempotent": True,
         "body": "SetWebhookSigningSecretRequest",
         "response": "WebhookCredentialStatus",
+    },
+    "automations.webhook.test": {
+        "method": "POST",
+        "path": "/v1/automations/{id}/webhook/test",
+        "idempotent": True,
+        "body": "WebhookTestBody",
+        "response": "WebhookTestEventResult",
     },
     "automations.webhook.verifyToken.clear": {
         "method": "DELETE",

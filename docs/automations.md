@@ -8,6 +8,46 @@ automation = client.automations.get("invoice-extract")
 status = client.status()  # what each environment runs
 ```
 
+## Inspect triggers and deliveries
+
+Use the same calls for an agent or a workflow. `triggers` reports which triggers
+are active. `settings.triggers` holds the options declared in code, including
+paused aliases and mappings. Settings can be absent before the first live build.
+Edit them in `agent.ts` or `workflow.ts` and release the project.
+
+The client uses its configured project to resolve names. Pass an automation id
+or override the project when two projects have the same automation name.
+
+```python
+intake = client.automations.get("intake", project="finance")
+print(intake.triggers.email)
+if intake.settings and intake.settings.triggers.email:
+    print(intake.settings.triggers.email.input_mapping)
+
+for alias in client.automations.email.list(intake.id):
+    print(alias.email, alias.receives)
+    recent = client.automations.email.deliveries(intake.id, alias.id)
+    for delivery in recent.data:
+        print(delivery.status, delivery.run_id)
+        if delivery.run_id and delivery.status == "reply_failed":
+            run = client.runs.get(delivery.run_id)
+            if run.trigger.email:
+                print(run.trigger.email.reply_outcome, run.trigger.email.reply_error)
+```
+
+Use an organization key belonging to a person or service account for webhook
+calls. Editors can read the latest 50 deliveries. Managers can check which
+credentials exist with `client.webhooks.get` and send test events.
+**A matching test event starts a real run as the caller** and can have side
+effects. It skips sender authentication and deduplication. Test the connection
+from the sending service to check both.
+
+```python
+hooks = client.webhooks.deliveries(intake.id)
+test = client.webhooks.test(intake.id, body={"event": "invoice"})
+print(len(hooks.data), test.outcome, test.run_id)
+```
+
 ## Release, promote, rollback
 
 ```python
@@ -27,5 +67,11 @@ client.releases.withdraw("1.4.0")
 
 ```python
 client.variables.set("OPENAI_KEY", value=secret, secret=True)
-client.email_servers.set("billing", transport="smtp", host="smtp.acme.test", from_email="ops@acme.test")
+client.email_servers.set(
+    "billing",
+    transport="smtp",
+    host="smtp.acme.test",
+    from_email="ops@acme.test",
+    from_name="Billing",
+)
 ```

@@ -174,7 +174,7 @@ class EmailServers(EmailServersResource):
     def set(self, name: str, **config: Any) -> Any:
         """Create the server of this name, or update it (secrets are write-only).
 
-        ``config`` takes the fields of the server in Python names (``from_address=...``).
+        ``config`` takes the fields of the server in Python names (``from_email=...``).
         """
         cursor: Optional[str] = None
         while True:

@@ -65,6 +65,55 @@ def client_answering(
     return client, sent
 
 
+def test_automation_triggers_and_delivery_history() -> None:
+    base = "/v1/automations/intake"
+    declared = {
+        "manual": False,
+        "api": False,
+        "email": {
+            "aliases": [{"address": "intake", "allowlist": [], "requireSenderAuth": True}],
+            "inputMapping": {"invoiceID": {"pointer": "/email/subject", "default": "unknown"}},
+        },
+        "webhook": {"auth": ["bearer"], "inputMapping": {"invoiceID": "/id"}},
+    }
+    client, sent = client_answering(
+        {
+            ("GET", f"{base}/email/one/deliveries"): {"data": [{"runId": "run1"}]},
+            ("GET", f"{base}/email"): {"data": [{"id": "one", "email": "intake+finance@example.test"}]},
+            ("GET", f"{base}/webhook/deliveries"): {"data": [{"statusCode": 202}]},
+            ("POST", f"{base}/webhook/test"): {"runId": "run2", "outcome": "accepted"},
+            ("GET", base): {"settings": {"triggers": declared}},
+        }
+    )
+    detail = client.automations.get("intake")
+    assert sent[0].url.params.get("project") == "finance-ops"
+    assert detail.settings and detail.settings.triggers.email
+    assert detail.settings.triggers.email.aliases[0].require_sender_auth is True
+    assert detail.settings.triggers.email.input_mapping
+    mapping = detail.settings.triggers.email.input_mapping["invoiceID"]
+    assert not isinstance(mapping, str) and mapping.pointer == "/email/subject"
+    assert detail.settings.triggers.webhook and detail.settings.triggers.webhook.input_mapping
+    assert detail.settings.triggers.webhook.input_mapping["invoiceID"] == "/id"
+    address = client.automations.email.list("intake").items[0]
+    assert client.automations.email.deliveries("intake", address.id).data[0].run_id == "run1"
+    assert client.webhooks.deliveries("intake").data[0].status_code == 202
+    result = client.webhooks.test("intake", body={"invoiceID": "one"}, project="demo")
+    assert result.run_id == "run2"
+    assert sent[-1].url.params.get("project") == "demo"
+    assert json.loads(sent[-1].content) == {"invoiceID": "one"}
+
+
+def test_email_trigger_details_are_typed_on_both_run_kinds() -> None:
+    for kind in ("workflow", "agent"):
+        email = {"invocationId": "mail1", "replyOutcome": "not_sent", "sourceFrom": "ap@example.test"}
+        response = {**RUN, "kind": kind, "trigger": {"type": "email", "by": None, "email": email}}
+        client, _ = client_answering({("GET", "/v1/runs/exec_1"): response})
+        trigger = client.runs.get("exec_1").trigger
+        assert trigger.email and trigger.email.invocation_id == "mail1"
+        assert trigger.email.reply_outcome == "not_sent"
+        assert trigger.email.source_from == "ap@example.test"
+
+
 def test_answers_are_records_with_snake_case_attributes() -> None:
     client, _ = client_answering({("GET", "/v1/runs/exec_1"): RUN})
     run = client.runs.get("exec_1")

@@ -141,24 +141,104 @@ class AuthCheckResponseEigenpalGit(Model):
 
 class AutomationDetail(Model):
     id: str
-    """Implementation id for the automation. Workflow automations use workflow ids; agent automations use agent workflow ids."""
+    """The automation's id. Treat it as opaque."""
     kind: AutomationKind
     name: str
-    """The automation's name: its folder in the project, what runs and URLs name it by."""
-    title: Optional[str]
-    """The label people read, or null."""
-    description: Optional[str] = None
-    status: Optional[str] = None
-    version: Optional[str] = None
-    triggers: Optional[AutomationTriggerState] = None
-    project_id: Optional[str] = None
-    """The automation's project id."""
+    """The automation's name: its folder's name in the project, what runs and URLs name it by."""
+    description: Optional[str]
+    status: Literal["active", "disabled", "archived"]
+    """`active`: the live build has it. `disabled`: live, with `enabled: false` in its code. `archived`: no live build has it."""
+    version: Optional[str]
+    """The release of the project that is live, or null when the live build is not one."""
+    triggers: AutomationTriggerState
+    project: AutomationDetailProject
+    """The project the automation is in."""
+    folder: Optional[str]
+    """The folder it is in, as a path in the project. Null at the top level, or when `folderHidden`."""
+    folder_id: Optional[str]
+    folder_hidden: bool
+    """The caller was given this automation but cannot open the folder around it."""
+    step_count: Optional[int]
+    """Top-level steps of a workflow. Null for an agent, which has none."""
+    my_access: Optional[Literal["viewer", "runner", "editor", "manager"]]
+    """The caller's own level. Null when only an organization role lets them see it."""
+    created_by: Optional[AutomationDetailCreatedBy1]
+    """Who created it."""
+    last_run_at: Optional[str]
+    """When it last ran."""
     created_at: str
-    updated_at: Optional[str] = None
-    input_schema: Optional[Dict[str, Any]] = None
-    output_schema: Optional[Dict[str, Any]] = None
-    variables: Optional[List[str]] = None
-    """The variables it reads, by name: those the steps of an SDK workflow read, or those an agent's shell reads (`env`)."""
+    updated_at: str
+    preview: bool
+    """A branch or pull request preview, or a CLI draft: it never goes live."""
+    settings: Optional[AutomationSettings]
+    """Null when there is no build to read (nothing of it was ever live)."""
+    input_schema: Optional[Dict[str, Any]]
+    output_schema: Optional[Dict[str, Any]]
+    variables: List[str]
+    """The variables it reads, by name: those a workflow's steps read, or those an agent's shell reads (`env`)."""
+
+
+class AutomationDetailProject(Model):
+    id: str
+    slug: str
+
+
+class AutomationDetailCreatedBy1(Model):
+    id: str
+    email: str
+    name: Optional[str]
+    image: Optional[str]
+
+
+class AutomationEmailAddress(Model):
+    id: str
+    address: str
+    """The chosen part, as the code writes it: `invoices`."""
+    email: str
+    """What people write to: `invoices+acme@agent.eigenpal.com`."""
+    allowlist: List[str]
+    """`*` for anyone, `*@acme.com` for a domain, else exact addresses. Empty: it accepts nobody yet."""
+    reply_config: AutomationEmailAddressReplyConfig
+    require_sender_auth: bool
+    receives: bool
+    """False: turned off, so its mail starts nothing."""
+    last_used_at: Optional[str]
+
+
+class AutomationEmailAddressReplyConfig(Model):
+    on: Optional[Literal["always", "never"]] = None
+    mode: Optional[Literal["sender", "all"]] = None
+
+
+class AutomationEmailAddressList(Model):
+    data: List[AutomationEmailAddress]
+    next_cursor: None
+
+
+class AutomationEmailTrigger(Model):
+    enabled: Optional[bool] = None
+    aliases: List[AutomationEmailTriggerAliasesItem]
+    input_mapping: Optional[Dict[str, Union[str, AutomationEmailTriggerInputMappingValue2]]] = None
+    """Input field names mapped to email fields and attachments."""
+
+
+class AutomationEmailTriggerAliasesItem(Model):
+    address: str
+    allowlist: List[str]
+    reply_config: Optional[AutomationEmailTriggerAliasesItemReplyConfig] = None
+    require_sender_auth: Optional[bool] = None
+    enabled: Optional[bool] = None
+
+
+class AutomationEmailTriggerAliasesItemReplyConfig(Model):
+    on: Optional[Literal["always", "never"]] = None
+    mode: Optional[Literal["sender", "all"]] = None
+
+
+class AutomationEmailTriggerInputMappingValue2(Model):
+    pointer: str
+    default: Optional[Union[str, float, bool]] = None
+    """Used when the pointer is missing."""
 
 
 AutomationKind = Literal["workflow", "agent"]
@@ -167,31 +247,232 @@ class AutomationList(Model):
     data: List[AutomationSummary]
     next_cursor: Optional[str]
     """Pass it as `cursor` to read the next page. Null on the last page."""
+    total: int
+    """Every automation the filters match."""
+
+
+class AutomationSettings(Model):
+    file: str
+    """The file that declares it, from the root of the project."""
+    enabled: bool
+    model: Optional[AutomationSettingsModel1]
+    """The model its runs use, and what decided it."""
+    reasoning_effort: Optional[str]
+    limits: AutomationSettingsLimits
+    step_timeout: Optional[float]
+    """The timeout of a step that sets none, in milliseconds. Workflows only."""
+    retry: Optional[Union[Literal["automatic", "never"], AutomationSettingsRetry3]]
+    """How often the whole run runs again after a failure another try can help."""
+    step_retry: Optional[Union[Literal["automatic", "never"], AutomationSettingsStepRetry3]]
+    """The retry of a step that is safe to repeat and sets none. Workflows only."""
+    triggers: AutomationTriggers
+
+
+class AutomationSettingsModel1(Model):
+    id: str
+    source: Literal["code", "project", "organization", "installation"]
+
+
+class AutomationSettingsLimits(Model):
+    max_turns: Optional[float]
+    timeout: Optional[float]
+    """The whole run, in milliseconds."""
+    max_credits: Optional[float]
+
+
+class AutomationSettingsRetry3(Model):
+    max_attempts: int
+
+
+class AutomationSettingsStepRetry3(Model):
+    max_attempts: int
 
 
 class AutomationSummary(Model):
     id: str
-    """Implementation id for the automation. Workflow automations use workflow ids; agent automations use agent workflow ids."""
+    """The automation's id. Treat it as opaque."""
     kind: AutomationKind
     name: str
-    """The automation's name: its folder in the project, what runs and URLs name it by."""
-    title: Optional[str]
-    """The label people read, or null."""
-    description: Optional[str] = None
-    status: Optional[str] = None
-    version: Optional[str] = None
-    triggers: Optional[AutomationTriggerState] = None
-    project_id: Optional[str] = None
-    """The automation's project id."""
+    """The automation's name: its folder's name in the project, what runs and URLs name it by."""
+    description: Optional[str]
+    status: Literal["active", "disabled", "archived"]
+    """`active`: the live build has it. `disabled`: live, with `enabled: false` in its code. `archived`: no live build has it."""
+    version: Optional[str]
+    """The release of the project that is live, or null when the live build is not one."""
+    triggers: AutomationTriggerState
+    project: AutomationSummaryProject
+    """The project the automation is in."""
+    folder: Optional[str]
+    """The folder it is in, as a path in the project. Null at the top level, or when `folderHidden`."""
+    folder_id: Optional[str]
+    folder_hidden: bool
+    """The caller was given this automation but cannot open the folder around it."""
+    step_count: Optional[int]
+    """Top-level steps of a workflow. Null for an agent, which has none."""
+    my_access: Optional[Literal["viewer", "runner", "editor", "manager"]]
+    """The caller's own level. Null when only an organization role lets them see it."""
+    created_by: Optional[AutomationSummaryCreatedBy1]
+    """Who created it."""
+    last_run_at: Optional[str]
+    """When it last ran."""
     created_at: str
-    updated_at: Optional[str] = None
+    updated_at: str
+
+
+class AutomationSummaryProject(Model):
+    id: str
+    slug: str
+
+
+class AutomationSummaryCreatedBy1(Model):
+    id: str
+    email: str
+    name: Optional[str]
+    image: Optional[str]
+
+
+class AutomationTriggers(Model):
+    manual: bool
+    api: bool
+    email: Optional[AutomationEmailTrigger] = None
+    webhook: Optional[AutomationWebhookTrigger] = None
 
 
 class AutomationTriggerState(Model):
-    api: bool
-    email: bool
     manual: bool
+    """Runs started in Studio."""
+    api: bool
+    """Runs started through the API, the SDK or the CLI."""
+    email: bool
+    """Runs started by an email to its address."""
     webhook: bool
+    """Runs started by its webhook."""
+
+
+class AutomationWebhookTrigger(Model):
+    auth: Optional[List[Literal["url", "signature", "bearer"]]] = None
+    """Every listed mode must pass. Default ['signature'] when verify is set, else ['bearer']."""
+    verify: Optional[Union[Literal["slack", "github", "meta", "stripe", "linear", "shopify", "standard_webhooks", "svix", "twilio"], AutomationWebhookTriggerVerify10]] = None
+    challenge: Optional[Union[Literal["slack", "meta", "microsoft_graph"], AutomationWebhookTriggerChallenge4, AutomationWebhookTriggerChallenge5, List[Union[AutomationWebhookTriggerChallenge6Item1, AutomationWebhookTriggerChallenge6Item2]]]] = None
+    dedupe: Optional[Union[str, AutomationWebhookTriggerDedupe2, AutomationWebhookTriggerDedupe3]] = None
+    """Delivery id: a body pointer such as /event_id, or { header: \"x-github-delivery\" }."""
+    filter: Optional[Dict[str, Optional[Union[str, float, bool, AutomationWebhookTriggerFilterValue5, AutomationWebhookTriggerFilterValue6, AutomationWebhookTriggerFilterValue7]]]] = None
+    """Conditions on the request payload; events that do not match start no run. A value of exactly {{ env.NAME }} reads a non-secret installation variable."""
+    signing_secret: Optional[str] = None
+    """The secret variable that holds the signing secret, written exactly as {{ env.NAME }}. Read per request (the project variable over the organization one). When set, a signing secret pasted in Studio is ignored and runs act as the project webhook service account."""
+    input_mapping: Optional[Dict[str, Union[str, AutomationWebhookTriggerInputMappingValue2]]] = None
+    """Input field names mapped to RFC 6901 JSON pointers in the request body. A missing pointer is refused (422) unless the entry is { pointer, default? }."""
+    ack: Optional[Literal["run", "empty"]] = None
+    """run (default): 202 with the run id. empty: an empty 200 for accepted, duplicate and filtered events (Slack slash commands and interactivity)."""
+
+
+class AutomationWebhookTriggerVerify10(Model):
+    type: Literal["hmac"]
+    algorithm: Optional[Literal["sha256", "sha1", "sha512"]] = None
+    """Default sha256."""
+    header: str
+    """Header carrying the signature."""
+    format: Optional[Literal["plain", "stripe", "standard_webhooks", "twilio"]] = None
+    prefix: Optional[str] = None
+    """Prefix before a plain value, e.g. sha256=."""
+    scheme: Optional[str] = None
+    """Signature version key for stripe and standard-webhooks formats. Default v1."""
+    encoding: Optional[Literal["hex", "base64"]] = None
+    """Signature encoding. Default hex."""
+    secret_encoding: Optional[Literal["utf8", "base64"]] = None
+    """How the signing secret becomes key bytes. base64 strips a whsec_ prefix."""
+    signed_payload: Optional[str] = None
+    """What is signed. Default {body}."""
+    id_header: Optional[str] = None
+    """Header read by the {id} placeholder."""
+    timestamp: Optional[Union[AutomationWebhookTriggerVerify10Timestamp1, AutomationWebhookTriggerVerify10Timestamp2]] = None
+    """Where the signed timestamp is. The stripe format reads t= itself."""
+    tolerance_seconds: Optional[int] = None
+    """Maximum clock difference for the timestamp. Default 300."""
+
+
+class AutomationWebhookTriggerVerify10Timestamp1(Model):
+    header: str
+    unit: Optional[Literal["s", "ms"]] = None
+
+
+class AutomationWebhookTriggerVerify10Timestamp2(Model):
+    pointer: str
+    unit: Optional[Literal["s", "ms"]] = None
+
+
+class AutomationWebhookTriggerChallenge4(Model):
+    when: Dict[str, Optional[Union[str, float, bool]]]
+    """Every pointer must equal its value, e.g. { \"/type\": \"url_verification\" }."""
+    respond: AutomationWebhookTriggerChallenge4Respond
+
+
+class AutomationWebhookTriggerChallenge4Respond(Model):
+    pointer: str
+    """The value to echo, e.g. /challenge."""
+    as_: Optional[Literal["text", "json"]] = None
+    """Default text."""
+    key: Optional[str] = None
+    """JSON key when as is json."""
+
+
+class AutomationWebhookTriggerChallenge5(Model):
+    query: str
+    """Query parameter to echo as text/plain."""
+    when: Optional[Dict[str, str]] = None
+    """Other query parameters that must have these values."""
+    verify_token: Optional[str] = None
+    """Query parameter that must match the verify token stored in Studio."""
+
+
+class AutomationWebhookTriggerChallenge6Item1(Model):
+    when: Dict[str, Optional[Union[str, float, bool]]]
+    """Every pointer must equal its value, e.g. { \"/type\": \"url_verification\" }."""
+    respond: AutomationWebhookTriggerChallenge6Item1Respond
+
+
+class AutomationWebhookTriggerChallenge6Item1Respond(Model):
+    pointer: str
+    """The value to echo, e.g. /challenge."""
+    as_: Optional[Literal["text", "json"]] = None
+    """Default text."""
+    key: Optional[str] = None
+    """JSON key when as is json."""
+
+
+class AutomationWebhookTriggerChallenge6Item2(Model):
+    query: str
+    """Query parameter to echo as text/plain."""
+    when: Optional[Dict[str, str]] = None
+    """Other query parameters that must have these values."""
+    verify_token: Optional[str] = None
+    """Query parameter that must match the verify token stored in Studio."""
+
+
+class AutomationWebhookTriggerDedupe2(Model):
+    header: str
+
+
+class AutomationWebhookTriggerDedupe3(Model):
+    pointer: str
+
+
+class AutomationWebhookTriggerFilterValue5(Model):
+    equals: Optional[Union[str, float, bool]]
+
+
+class AutomationWebhookTriggerFilterValue6(Model):
+    in_: List[Optional[Union[str, float, bool]]]
+
+
+class AutomationWebhookTriggerFilterValue7(Model):
+    exists: bool
+
+
+class AutomationWebhookTriggerInputMappingValue2(Model):
+    pointer: str
+    default: Optional[Union[str, float, bool]] = None
+    """Used when the pointer is missing."""
 
 
 class CreatedProject(Model):
@@ -363,10 +644,8 @@ class DatasetDraftObjectVerifyBody(Model):
 
 
 class DatasetExample(Model):
-    id: str
-    """Stable public example id. Workflow examples use DB ids; agent examples use deterministic name-derived ids."""
     name: str
-    """Human-readable dataset example name."""
+    """The example's name: its folder under `dataset/`, unique in the automation."""
     automation_id: str
     """Automation that owns this example."""
     kind: AutomationKind
@@ -709,12 +988,27 @@ class DraftDatasetResponseMissingItemActionsVerify(Model):
 class DraftDatasetResponseExamplesItem(Model):
     name: str
     """The example folder name."""
-    ref: str
-    """Pass in `examples` of `POST /api/v1/automations/{id}/experiments`."""
     example: str
-    """The working copy example name."""
+    """The name of the staged example: pass it in `examples` of `POST /api/v1/automations/{id}/experiments`."""
     written: bool
     """False when the same content was already there."""
+
+
+class EmailDelivery(Model):
+    id: str
+    status: Literal["received", "rejected", "launched", "cancelled", "completed", "reply_sent", "reply_failed"]
+    rejection_reason: Optional[str]
+    """Why the message was rejected or which attachments were skipped on an accepted delivery."""
+    from_: str
+    subject: Optional[str]
+    to: str
+    run_id: Optional[str]
+    created_at: str
+
+
+class EmailDeliveryList(Model):
+    data: List[EmailDelivery]
+    next_cursor: None
 
 
 EmailServer = Union["PublicResendEmailServer", "PublicSmtpEmailServer"]
@@ -893,7 +1187,7 @@ class ExperimentPreview1(Model):
 
 class ExperimentCreateBody(Model):
     examples: Optional[List[str]] = None
-    """Optional dataset example ids to run. Omit to run the full dataset."""
+    """Dataset examples to run, by name. Omit to run the full dataset."""
     concurrency: Optional[int] = None
     """Example runs at once. Absent: the server default."""
     version: Optional[str] = None
@@ -914,8 +1208,8 @@ class ExperimentCreateResponse(Model):
 class ExperimentCreateResponseRunsItem(Model):
     id: str
     """Run id."""
-    example_id: Optional[str]
-    """Dataset example id."""
+    example: Optional[str]
+    """The dataset example, by name."""
 
 
 class ExperimentDetail(Model):
@@ -969,10 +1263,8 @@ class ExperimentDetailRunsItem(Model):
     """Where the run stands."""
     outcome: Literal["pending", "passed", "failed", "errored", "ungraded", "cancelled"]
     """Where the run stands, including grading. `pending` covers queued, running and finished runs still waiting for evaluators; `ungraded` means no evaluator verdict will arrive; `cancelled` means the run stopped before it finished (a release merged its pull request mid-eval, or someone cancelled it), so it is not scored and not counted as a failure."""
-    example_id: Optional[str]
-    """Dataset example id for the run."""
-    example_name: Optional[str]
-    """Dataset example name for the run."""
+    example: Optional[str]
+    """The dataset example it ran, by name."""
     eval_score: Optional[float]
     """Persisted weighted evaluator score."""
     eval_passed: Optional[bool]
@@ -1470,7 +1762,7 @@ class ProjectRollback(Model):
     to: ProjectRollbackTo
     changed: List[str]
     note: str
-    """What a rollback leaves as it is: workflows only the current build added are not archived."""
+    """A rollback archives workflows and agents added after the target build. Runs in progress keep their original build."""
     release: Optional[str]
     """The release rolled back to (`to`), if any."""
     withdrawn: List[str]
@@ -2219,11 +2511,11 @@ class Run(Model):
     project: Optional[str]
     """Slug of the project of the automation that ran. Null once it is deleted."""
     automation: Optional[str]
-    """Name of the automation that ran."""
+    """Name of the automation that ran (its id works wherever a name does)."""
     source: Literal["live", "draft", "preview"]
     """What ran: `live` (a build of the branch the project tracks), `draft` (a CLI draft or its eval) or `preview` (a branch or pull request preview, its PR check included). An agent or sub-workflow a run invoked takes the source of that run."""
     version: Optional[str]
-    """Release number that ran. When the source that ran is no release (a draft, a branch or a build made live without one), an agent run carries the version it asked for and a workflow run null. `commit` then says what ran."""
+    """Release number that ran. Null when what ran is no release (a draft, a branch, or a build that went live without one): `commit` then says what ran, and `requested` what was asked for."""
     commit: Optional[str]
     """Source commit that ran; null when none is recorded."""
     requested: Optional[str]
@@ -2259,7 +2551,7 @@ class Run(Model):
     artifacts: Optional[List[RunArtifact]] = None
     """Succeeded runs only. Download with GET /v1/runs/{id}/artifacts/{path}. Absent until then."""
     build: Optional[RunBuild] = None
-    """Build the run started on, pinned at creation (workflow runs, `GET /v1/runs/{id}` detail only). Null for runs created before builds were recorded."""
+    """Build the run started on, pinned at creation (`GET /v1/runs/{id}` detail only). Null for a run from before builds were recorded, and for a draft no build was stored for."""
     input: Optional[RunInput] = None
     """Present only with `expand=input`."""
     usage: Optional[RunUsage] = None
@@ -2289,9 +2581,9 @@ class RunAccepted(Model):
     project: Optional[str]
     """Slug of the project of the automation that ran. Null once it is deleted."""
     automation: Optional[str]
-    """Name of the automation that ran."""
+    """Name of the automation that ran (its id works wherever a name does)."""
     version: Optional[str]
-    """Release number that ran. When the source that ran is no release (a draft, a branch or a build made live without one), an agent run carries the version it asked for and a workflow run null. `commit` then says what ran."""
+    """Release number that ran. Null when what ran is no release (a draft, a branch, or a build that went live without one): `commit` then says what ran, and `requested` what was asked for."""
     commit: Optional[str]
     """Source commit that ran; null when none is recorded."""
     requested: Optional[str]
@@ -2322,9 +2614,9 @@ class RunBuild(Model):
     id: str
     """Short build id, e.g. `b-k3xq9m2a`."""
     digest: str
-    """SHA-256 of the stored workflow definition and the code it references. Does not cover per-run inputs such as pinned inline invoke targets or step overrides."""
+    """SHA-256 of what was built: the compiled workflow or agent with the code it uses. Does not cover per-run inputs such as pinned inline invoke targets or step overrides."""
     created_at: str
-    """When this digest was first deployed in the organization."""
+    """When this digest was first built."""
     commit_sha: Optional[str]
     """The author's source commit recorded in the build manifest. Null for drafts, Studio saves and builds that did not record one."""
     commit_url: Optional[str]
@@ -2386,6 +2678,25 @@ class RunDebug(Model):
     """Trace id of the run, for span lookup (`GET /api/spans?traceId=`). Null on agent runs from before agent spans were recorded."""
 
 
+class RunEmailTrigger(Model):
+    invocation_id: str
+    alias_id: str
+    require_sender_auth: bool
+    """Whether the receiving alias currently requires sender authentication."""
+    reply_outcome: Literal["pending", "sent", "failed", "disabled", "not_sent", "unknown", "rejected_no_run"]
+    """The reply status. A cancelled run has no reply (not_sent)."""
+    reply_message_id: Optional[str]
+    reply_error: Optional[str]
+    rejection_reason: Optional[str]
+    """Why the message was rejected or which files were skipped."""
+    source_from: str
+    source_subject: Optional[str]
+    source_to: str
+    source_cc_recipients: List[str]
+    reply_to: Optional[str]
+    reply_cc_recipients: List[str]
+
+
 class RunError(Model):
     code: str
     """Machine-readable failure code. Do not branch on message text."""
@@ -2401,9 +2712,7 @@ class RunError(Model):
 
 class RunEval(Model):
     example: Optional[str]
-    """Eval example label (agent example name or workflow example id)."""
-    example_id: Optional[str] = None
-    """Workflow eval example folder id (workflow runs only)."""
+    """The example's name: its folder in the dataset."""
     score: Optional[float]
     passed: Optional[bool]
 
@@ -2511,11 +2820,11 @@ class RunListItem(Model):
     project: Optional[str]
     """Slug of the project of the automation that ran. Null once it is deleted."""
     automation: Optional[str]
-    """Name of the automation that ran."""
+    """Name of the automation that ran (its id works wherever a name does)."""
     source: Literal["live", "draft", "preview"]
     """What ran: `live` (a build of the branch the project tracks), `draft` (a CLI draft or its eval) or `preview` (a branch or pull request preview, its PR check included). An agent or sub-workflow a run invoked takes the source of that run."""
     version: Optional[str]
-    """Release number that ran. When the source that ran is no release (a draft, a branch or a build made live without one), an agent run carries the version it asked for and a workflow run null. `commit` then says what ran."""
+    """Release number that ran. Null when what ran is no release (a draft, a branch, or a build that went live without one): `commit` then says what ran, and `requested` what was asked for."""
     commit: Optional[str]
     """Source commit that ran; null when none is recorded."""
     requested: Optional[str]
@@ -2551,10 +2860,23 @@ class RunListItem(Model):
 class RunRetry(Model):
     number: float
     """Retry attempt index (0 = original run)."""
+    tries: List[RunRetryTriesItem]
+    """The earlier tries of this run: it failed, and its `retry` ran it again as the same run. Their steps are kept: `GET /runs/{id}?expand=steps&try=<number>`. Empty when it never ran again."""
     previous_run_id: Optional[str]
     """Run id of the prior attempt in the retry chain."""
     next_run: Optional[RunRetryNextRun1]
     """Retry run spawned from this run, if any. `state` here is the later retry, not this run."""
+
+
+class RunRetryTriesItem(Model):
+    number: float
+    """The try, from 0 (the first)."""
+    error: Optional[str]
+    """Why the try failed."""
+    code: Optional[str]
+    """The error code of the failure."""
+    ended_at: str
+    """When the try failed (ISO 8601)."""
 
 
 class RunRetryNextRun1(Model):
@@ -2609,9 +2931,9 @@ class RunReviewSummary(Model):
 
 class RunStartBody(Model):
     project: Optional[str] = None
-    """Project slug. Required for personal and service account keys; a project API key implies its own project and refuses another."""
+    """Project slug. Required for personal and service account keys when `automation` is a name; a project API key implies its own project and refuses another."""
     automation: str
-    """Name of the automation in the project, without a kind prefix."""
+    """Name or id of the automation. A name is read in `project`, without a kind prefix; an id says its project, so `project` may be left out."""
     version: Optional[str] = None
     """What to run: `live` (default), a release (`1.2.3`), a range of releases (`1`, `1.x`, `^1.2.3`, `~1.2.3`, `>=1 <3`; the highest released one that matches) or a 40-character commit sha."""
     wait: Optional[int] = None
@@ -2770,9 +3092,9 @@ class RunTiming(Model):
     elapsed_ms: Optional[float]
     """From `startedAt` to `completedAt` (to now while it runs), waits included: `durationMs` + `sandboxWaitMs` + `reviewWaitMs`. Null before a worker started it."""
     queued_ms: Optional[float]
-    """How long the run waited in the queue: for a worker (`createdAt` to `startedAt`) and for a code sandbox (`sandboxWaitMs`). Not part of `durationMs`. Null before a worker started it."""
+    """How long the run waited in the queue: for a worker before it started (`createdAt` to `startedAt`), and after that for a code sandbox or for a worker when it resumed (`sandboxWaitMs`). Not part of `durationMs`. Null before a worker started it."""
     sandbox_wait_ms: float
-    """Of the time since `startedAt`, how long the run waited for a code sandbox because all were busy (the ongoing wait included). Part of `queuedMs`, not of `durationMs`; 0 when it never waited."""
+    """Of the time since `startedAt`, how long the run was back in the queue: for a code sandbox because all were busy, or for a worker when it resumed (the ongoing wait included). Part of `queuedMs`, not of `durationMs`; 0 when it never waited."""
     waiting_for_sandbox: bool
     """True while the run is back in the queue for a code sandbox; its status stays `running`."""
     waiting_for_worker: bool
@@ -2812,8 +3134,8 @@ class RunTraceResponse(Model):
 class RunTrigger(Model):
     type: Optional[Literal["api", "cli", "manual", "webhook", "email", "eval", "workflow"]]
     by: Optional[RunTriggerBy1]
-    email: Any = None
-    """Inbound email trigger details (agent runs, `expand=input` not required)."""
+    email: Optional[RunEmailTrigger] = None
+    """Email delivery and reply details on an agent or workflow run. Returned by runs.get without expand=input."""
 
 
 class RunTriggerBy1(Model):
@@ -2988,6 +3310,39 @@ class WebhookCredentialStatus(Model):
     """A verify token for query handshakes is set."""
     owner_id: Optional[str]
     """Who runs act as: the person or service account that last created, rotated or set a credential."""
+
+
+class WebhookDelivery(Model):
+    id: str
+    received_at: str
+    outcome: Literal["accepted", "duplicate", "ignored", "challenge", "rejected_auth", "rejected_signature", "rejected_timestamp", "rejected_input", "rate_limited", "disabled", "error"]
+    """Why it did or did not start a run."""
+    status_code: int
+    via: Literal["url", "id", "test"]
+    detail: Optional[str]
+    run_id: Optional[str]
+    dedupe_key: Optional[str]
+    body_bytes: Optional[int]
+    content_type: Optional[str]
+    source_ip: Optional[str]
+    test: bool
+    """Sent as a test event from Studio or the API."""
+
+
+class WebhookDeliveryList(Model):
+    data: List[WebhookDelivery]
+    next_cursor: None
+
+
+WebhookTestBody = Dict[str, Any]
+
+class WebhookTestEventResult(Model):
+    outcome: Literal["accepted", "duplicate", "ignored", "challenge", "rejected_auth", "rejected_signature", "rejected_timestamp", "rejected_input", "rate_limited", "disabled", "error"]
+    """What the webhook did with the event."""
+    status: int
+    """The status a sender would have got."""
+    detail: Optional[str]
+    run_id: Optional[str]
 
 
 class WorkflowEvaluatorConfig(Model):

@@ -1,6 +1,6 @@
 # eigenpal
 
-Run, evaluate and release EigenPal automations from Python. Every method mirrors a CLI command and calls the same route: `eigenpal runs get <run>` is `client.runs.get(run)`.
+Run, evaluate and release EigenPal automations from Python. The SDK shares routes with the CLI. For example, `client.runs.get(run)` corresponds to `eigenpal runs get <run>`. [Inspect triggers and deliveries](./docs/automations.md#inspect-triggers-and-deliveries) for both workflows and agents.
 
 [![PyPI](https://img.shields.io/pypi/v/eigenpal?color=3B5BDB&labelColor=555)](https://pypi.org/project/eigenpal/)
 [![license](https://img.shields.io/badge/license-Apache--2.0-3B5BDB?labelColor=555)](https://github.com/eigenpal/sdk-python/blob/main/LICENSE)
