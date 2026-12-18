@@ -93,6 +93,8 @@ def test_method_exists_and_calls_its_route(row: Dict[str, Any]) -> None:
     kwargs: Dict[str, Any] = {}
     if row["py"] == "files.upload":
         args = [{"content": b"x", "filename": "x.docx"}]
+    if row["py"] in ("anonymize", "anonymize_batches.add"):
+        args = [*args, {"content": b"x", "filename": "x.pdf"}]
     if row["py"] == "api":
         args = ["GET", "/v1/runs"]
     if row["py"] == "datasets.reviews.comment":

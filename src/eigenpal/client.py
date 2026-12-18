@@ -19,7 +19,7 @@ from eigenpal._generated.resources import EigenPalClientBase
 from eigenpal._upload_file import upload_file
 from eigenpal._wait import wait_until
 from eigenpal.errors import EigenPalError
-from eigenpal.resources import RESOURCE_IMPLS, run_settled
+from eigenpal.resources import RESOURCE_IMPLS, add_anonymizer_files, batch_settled, run_settled
 
 # Default to Vercel's ~4.5 MiB function body limit.
 DEFAULT_MULTIPART_MAX_BYTES = int(4.5 * 1024 * 1024)
@@ -433,6 +433,38 @@ class EigenPalClient(EigenPalClientBase):
             project=project,
             project_in="path",
         )
+
+    def anonymize(
+        self,
+        files: Any,
+        *,
+        name: Optional[str] = None,
+        keep_original_names: Optional[bool] = None,
+        wait: bool = False,
+        timeout: Optional[float] = None,
+    ) -> t.AnonymizerBatch:
+        """Replace personal data in documents with realistic fake values: a new private batch
+        with these files, for a person to review in Studio before the copies are downloaded
+        (``anonymize_batches.download``). Answers the batch with its documents; with ``wait``,
+        once nothing is queued or anonymizing.
+
+        ``files`` is one file or a list: ``Path``, an open binary file,
+        ``{"content": bytes, "filename": str}``, or ``{"file": ..., "relative_path": "a/b"}``.
+
+        CLI: ``eigenpal anonymize <path>...`` · Route: ``POST /v1/tools/anonymize/batches``
+        """
+        created = self._core.request(
+            "tools.anonymize.batches.create",
+            body={"name": name, "keep_original_names": keep_original_names},
+        )
+        add_anonymizer_files(self._core, created.id, files)
+
+        def read() -> Any:
+            return self._core.request("tools.anonymize.batches.get", path={"batchId": created.id})
+
+        if not wait:
+            return read()
+        return wait_until(self._core, read, batch_settled, timeout=timeout)
 
     def api(
         self,

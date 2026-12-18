@@ -8,7 +8,9 @@ from __future__ import annotations
 
 from typing import Any, Dict, Iterator, List, Optional, Sequence
 
+from eigenpal._files import is_file_input, to_upload_tuple
 from eigenpal._generated.resources import (
+    AnonymizeBatchesResource,
     DatasetsReviewsResource,
     EmailServersResource,
     ExperimentsResource,
@@ -202,7 +204,91 @@ class Files(FilesResource):
         return upload_file(self._core, file, idempotency_key=idempotency_key, purpose=purpose)
 
 
+#: Document states that end an anonymizer wait.
+ANONYMIZER_SETTLED = frozenset({"ready", "reviewed", "failed"})
+
+
+def batch_settled(batch: Any) -> bool:
+    """Nothing in the batch is queued or anonymizing any more."""
+    return all(d.status in ANONYMIZER_SETTLED for d in batch.documents)
+
+
+def add_anonymizer_files(core: Any, batch: str, files: Any) -> List[Any]:
+    """Upload files into a batch, one request each, in order (the order is their position).
+
+    Each file is a ``Path``, an open binary file, ``{"content": bytes, "filename": str}``, or
+    ``{"file": <one of those>, "filename": str?, "relative_path": str?}`` to set its name and
+    folder in the batch.
+    """
+    entries = files if isinstance(files, (list, tuple)) else [files]
+    added: List[Any] = []
+    for entry in entries:
+        wrapped = isinstance(entry, dict) and "file" in entry and not is_file_input(entry)
+        source = entry["file"] if wrapped else entry
+        filename = entry.get("filename") if wrapped else None
+        relative_path = entry.get("relative_path") if wrapped else None
+        inferred, content, mime_type = to_upload_tuple(source)
+        data: Dict[str, str] = {}
+        if filename:
+            data["filename"] = filename
+        if relative_path:
+            data["relativePath"] = relative_path
+        response = core.raw(
+            "tools.anonymize.documents.create",
+            path={"batchId": batch},
+            files={"file": (filename or inferred, content, mime_type)},
+            data=data or None,
+        )
+        added.append(core.decode("tools.anonymize.documents.create", response))
+    return added
+
+
+class AnonymizeBatches(AnonymizeBatchesResource):
+    def get(
+        self, batch: str, *, wait: bool = False, timeout: Optional[float] = None
+    ) -> Any:
+        """A batch and its documents. With ``wait``, polls until no document is queued or
+        anonymizing (each is then ready, reviewed or failed)."""
+
+        def read() -> Any:
+            return self._core.request("tools.anonymize.batches.get", path={"batchId": batch})
+
+        if not wait:
+            return read()
+        return wait_until(self._core, read, batch_settled, timeout=timeout)
+
+    def add(self, batch: str, files: Any) -> List[Any]:
+        """Add files to one of your batches. A refused file (413 ``file_too_large``, 415
+        ``unsupported_type``, 409 ``batch_full``) raises; the files before it stay."""
+        return add_anonymizer_files(self._core, batch, files)
+
+    def download(
+        self,
+        batch: str,
+        *,
+        document: Optional[str] = None,
+        include_unreviewed: bool = False,
+    ) -> bytes:
+        """The anonymized copies of a batch as zip bytes, reviewed ones only unless
+        ``include_unreviewed``; or one document's copy with ``document``. Nothing reviewed yet
+        raises ``EigenPalConflictError`` (409 ``nothing_to_download``)."""
+        if document:
+            return self._core.request(
+                "tools.anonymize.documents.download",
+                path={"batchId": batch, "documentId": document},
+                query={"unreviewed": "true"} if include_unreviewed else None,
+                binary=True,
+            )
+        return self._core.request(
+            "tools.anonymize.batches.download",
+            path={"batchId": batch},
+            query={"include": "unreviewed"} if include_unreviewed else None,
+            binary=True,
+        )
+
+
 RESOURCE_IMPLS: Dict[str, Any] = {
+    "AnonymizeBatchesResource": AnonymizeBatches,
     "RunsResource": Runs,
     "ExperimentsResource": Experiments,
     "DatasetsReviewsResource": DatasetsReviews,

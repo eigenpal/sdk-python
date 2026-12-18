@@ -13,7 +13,7 @@ from . import types as t
 
 if TYPE_CHECKING:
     from eigenpal._core import Core
-    from eigenpal.resources import DatasetsReviews, EmailServers, Experiments, Files, Runs
+    from eigenpal.resources import AnonymizeBatches, DatasetsReviews, EmailServers, Experiments, Files, Runs
 
 
 class ProjectsResource:
@@ -1251,6 +1251,129 @@ class EmailServersResource(ABC):
         )
 
 
+class AnonymizeBatchesDocumentsResource:
+    def __init__(self, core: Core, impls: Dict[str, Any]) -> None:
+        self._core = core
+
+    def delete(
+        self,
+        batch: str,
+        document: str,
+    ) -> None:
+        """Delete anonymizer document
+
+        Removes one document from a batch; Studio does this from the document list.
+        Route: `DELETE /v1/tools/anonymize/batches/{batchId}/documents/{documentId}`
+        """
+        return self._core.request(
+            "tools.anonymize.documents.delete",
+            path={"batchId": batch, "documentId": document},
+        )
+
+
+class AnonymizeBatchesResource(ABC):
+    def __init__(self, core: Core, impls: Dict[str, Any]) -> None:
+        self._core = core
+        self.documents = AnonymizeBatchesDocumentsResource(core, impls)
+
+    def list(
+        self,
+        *,
+        owner: Optional[Literal["me", "all"]] = None,
+        limit: Optional[int] = None,
+        cursor: Optional[str] = None,
+    ) -> Page[t.AnonymizerBatchSummary]:
+        """Your anonymizer batches, newest first, with their status and expiry.
+
+        CLI: `eigenpal anonymize-batches list`
+        Route: `GET /v1/tools/anonymize/batches`
+
+        Returns a page; iterate it for every item.
+        """
+        return self._core.page(
+            "tools.anonymize.batches.list",
+            query={"owner": owner, "limit": limit, "cursor": cursor},
+            list_key="data",
+            paging="cursor",
+        )
+
+    @abstractmethod
+    def get(self, *args: Any, **kwargs: Any) -> Any:
+        """A batch and its documents: status, values found and what the reviewer changed (quality).
+
+        CLI: `eigenpal anonymize-batches get <batch>`
+        Route: `GET /v1/tools/anonymize/batches/{batchId}`
+
+        Waits with ``wait=True`` (``timeout`` in seconds, default 30 minutes).
+        """
+        raise NotImplementedError
+
+    @abstractmethod
+    def add(self, *args: Any, **kwargs: Any) -> Any:
+        """Add files or folders to one of your batches.
+
+        CLI: `eigenpal anonymize-batches add <batch> <path>...`
+        Route: `POST /v1/tools/anonymize/batches/{batchId}/documents`
+        """
+        raise NotImplementedError
+
+    @abstractmethod
+    def download(self, *args: Any, **kwargs: Any) -> Any:
+        """Download the anonymized copies of a batch: reviewed ones by default.
+
+        CLI: `eigenpal anonymize-batches download <batch>`
+        Route: `GET /v1/tools/anonymize/batches/{batchId}/download`
+        """
+        raise NotImplementedError
+
+    def rerun(
+        self,
+        batch: str,
+        document: str,
+    ) -> t.AnonymizerDocument:
+        """Anonymize one document again. Discards the reviewer's changes on it.
+
+        CLI: `eigenpal anonymize-batches rerun <batch> <document>`
+        Route: `POST /v1/tools/anonymize/batches/{batchId}/documents/{documentId}/rerun`
+        """
+        return self._core.request(
+            "tools.anonymize.documents.rerun",
+            path={"batchId": batch, "documentId": document},
+        )
+
+    def delete(
+        self,
+        batch: str,
+    ) -> None:
+        """Delete a batch and every file in it now, before it expires.
+
+        CLI: `eigenpal anonymize-batches delete <batch>`
+        Route: `DELETE /v1/tools/anonymize/batches/{batchId}`
+        """
+        return self._core.request(
+            "tools.anonymize.batches.delete",
+            path={"batchId": batch},
+        )
+
+    def update(
+        self,
+        batch: str,
+        *,
+        name: Optional[str] = None,
+        keep_original_names: Optional[bool] = None,
+    ) -> t.AnonymizerBatchSummary:
+        """Update anonymizer batch
+
+        Renames a batch or changes how downloads are named; Studio does this from the batch switcher.
+        Route: `PATCH /v1/tools/anonymize/batches/{batchId}`
+        """
+        return self._core.request(
+            "tools.anonymize.batches.update",
+            path={"batchId": batch},
+            body={"name": name, "keep_original_names": keep_original_names},
+        )
+
+
 class RoutesResource:
     def __init__(self, core: Core, impls: Dict[str, Any]) -> None:
         self._core = core
@@ -1394,6 +1517,7 @@ class EigenPalClientBase(ABC):
         self.webhooks = WebhooksResource(core, impls)
         self.models = ModelsResource(core, impls)
         self.email_servers: EmailServers = impls["EmailServersResource"](core, impls)
+        self.anonymize_batches: AnonymizeBatches = impls["AnonymizeBatchesResource"](core, impls)
         self.routes = RoutesResource(core, impls)
         self.files: Files = impls["FilesResource"](core, impls)
 
@@ -1467,6 +1591,17 @@ class EigenPalClientBase(ABC):
         Route: `POST /v1/projects/{id}/rollback`
 
         Waits by default (``timeout`` in seconds, default 30 minutes).
+        """
+        raise NotImplementedError
+
+    @abstractmethod
+    def anonymize(self, *args: Any, **kwargs: Any) -> Any:
+        """Replace personal data in documents with realistic fake values, as a new batch to review in Studio.
+
+        CLI: `eigenpal anonymize <path>...`
+        Route: `POST /v1/tools/anonymize/batches`
+
+        Waits with ``wait=True`` (``timeout`` in seconds, default 30 minutes).
         """
         raise NotImplementedError
 

@@ -86,6 +86,108 @@ class AgentEvaluatorConfigResponseSource(Model):
     commit: str
 
 
+class AnonymizerBatch(Model):
+    id: str
+    name: str
+    owner_id: Optional[str]
+    keep_original_names: bool
+    expires_at: str
+    created_at: str
+    updated_at: str
+    document_count: int
+    total_bytes: int
+    counts: AnonymizerBatchCounts
+    quality: AnonymizerBatchQuality
+    documents: List[AnonymizerDocument]
+
+
+class AnonymizerBatchCounts(Model):
+    queued: int
+    anonymizing: int
+    ready: int
+    reviewed: int
+    failed: int
+
+
+class AnonymizerBatchQuality(Model):
+    proposed: int
+    kept: int
+    reverted: int
+    boxes: int
+
+
+class AnonymizerBatchSummary(Model):
+    id: str
+    name: Optional[str]
+    owner_id: Optional[str]
+    keep_original_names: bool
+    expires_at: str
+    created_at: str
+    updated_at: str
+    document_count: int
+    total_bytes: int
+    counts: AnonymizerBatchSummaryCounts
+    quality: AnonymizerBatchSummaryQuality
+
+
+class AnonymizerBatchSummaryCounts(Model):
+    queued: int
+    anonymizing: int
+    ready: int
+    reviewed: int
+    failed: int
+
+
+class AnonymizerBatchSummaryQuality(Model):
+    proposed: int
+    kept: int
+    reverted: int
+    boxes: int
+
+
+class AnonymizerDocument(Model):
+    id: str
+    batch_id: str
+    position: int
+    filename: str
+    relative_path: Optional[str]
+    format: Literal["pdf", "docx", "pptx", "xlsx", "text"]
+    content_type: str
+    size_bytes: int
+    status: Literal["queued", "anonymizing", "ready", "reviewed", "failed"]
+    revision: int
+    progress: Optional[AnonymizerDocumentProgress1]
+    scanned: Optional[bool]
+    stats: Optional[AnonymizerDocumentStats1]
+    quality: Optional[AnonymizerDocumentQuality1]
+    error: Optional[str]
+    error_kind: Optional[Literal["input", "transient", "timeout", "credits", "module_off"]]
+    reviewed_at: Optional[str]
+    created_at: str
+    finished_at: Optional[str]
+
+
+class AnonymizerDocumentProgress1(Model):
+    values_found: int
+    window: int
+    windows: int
+
+
+class AnonymizerDocumentStats1(Model):
+    edit_count: int
+    edits_by_type: Dict[str, int]
+    warnings: int
+    model: Optional[str]
+    windows: int
+
+
+class AnonymizerDocumentQuality1(Model):
+    proposed: int
+    kept: int
+    reverted: int
+    boxes: int
+
+
 class ApiErrorEnvelope(Model):
     code: str
     """One stable snake_case word to branch on: the route's own code (approval_required, not_live, …) or the default of the HTTP status (validation_failed, key_rejected, not_signed_in, forbidden, not_found, conflict, too_large, rate_limited, server_error)."""
@@ -123,7 +225,7 @@ class AuthCheckResponse(Model):
     role: Optional[str]
     """The organization role of the key's user (owner, admin, member, viewer); null for a key with no member behind it (the service agent)."""
     scope: List[str]
-    modules: Optional[List[Literal["workflows", "agents", "parse", "extract", "verification", "evaluation", "promotion", "studio_editing", "process_discovery"]]] = None
+    modules: Optional[List[Literal["workflows", "agents", "parse", "extract", "verification", "evaluation", "promotion", "studio_editing", "process_discovery", "anonymizer", "playground"]]] = None
     """Modules available to this organization. Older installations can omit this field. Resource permissions still apply."""
     project: Optional[AuthCheckResponseProject1]
     """The project a project API key is limited to; null for an organization-wide key."""
@@ -3291,6 +3393,21 @@ class TestEmailServerResponse1(Model):
 class TestEmailServerResponse2(Model):
     ok: Literal[False]
     error: str
+
+
+class ToolsAnonymizeBatchesCreateBody(Model):
+    name: Optional[str] = None
+    keep_original_names: Optional[bool] = None
+
+
+class ToolsAnonymizeBatchesListResponse(Model):
+    data: List[AnonymizerBatchSummary]
+    next_cursor: Optional[str]
+
+
+class ToolsAnonymizeBatchesUpdateBody(Model):
+    name: Optional[str] = None
+    keep_original_names: Optional[bool] = None
 
 
 class Variable(Model):
