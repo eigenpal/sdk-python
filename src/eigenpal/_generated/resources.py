@@ -125,7 +125,7 @@ class AutomationsResource:
         *,
         search: Optional[str] = None,
         name: Optional[str] = None,
-        kind: Optional[Literal["workflow", "agent"]] = None,
+        kind: Optional[Literal["workflow", "agent", "parser", "extractor"]] = None,
         folder_id: Optional[str] = None,
         status: Optional[Literal["active", "archived", "all"]] = None,
         limit: Optional[int] = None,
@@ -185,7 +185,7 @@ class RunsResource(ABC):
         self,
         *,
         tag: Optional[List[str]] = None,
-        kind: Optional[Literal["workflow", "agent"]] = None,
+        kind: Optional[Literal["workflow", "agent", "parser", "extractor"]] = None,
         automation: Optional[List[str]] = None,
         state: Optional[List[Literal["queued", "running", "waiting", "succeeded", "failed", "cancelled"]]] = None,
         trigger: Optional[List[Literal["api", "cli", "manual", "webhook", "email", "eval", "workflow"]]] = None,
@@ -311,6 +311,25 @@ class RunsResource(ABC):
         Route: `GET /v1/runs/{id}/artifacts`
         """
         raise NotImplementedError
+
+    def evidence(
+        self,
+        run: str,
+        *,
+        artifact_id: str,
+        sha256: Optional[str] = None,
+    ) -> bytes:
+        """Download lineage, a parsed document or a rendered PDF from a run.
+
+        CLI: `eigenpal runs evidence <run>`
+        Route: `GET /v1/runs/{id}/evidence`
+        """
+        return self._core.request(
+            "runs.evidence.get",
+            path={"id": run},
+            query={"artifactId": artifact_id, "sha256": sha256},
+            binary=True,
+        )
 
     def cancel(
         self,
@@ -589,6 +608,7 @@ class ReviewsResource:
         self,
         *,
         automation: Optional[str] = None,
+        queue_id: Optional[str] = None,
         status: Optional[Literal["pending", "approved", "rejected", "cancelled", "all"]] = None,
         waiting_before: Optional[str] = None,
         limit: Optional[int] = None,
@@ -606,6 +626,7 @@ class ReviewsResource:
             "humanReviews.list",
             query={
             "automation": automation,
+            "queueId": queue_id,
             "status": status,
             "waitingBefore": waiting_before,
             "limit": limit,
@@ -668,7 +689,7 @@ class ReviewsResource:
         *,
         expected_version: int,
     ) -> t.ReviewTaskDetail:
-        """Approve a review task so its run continues. A human gate: only when you were asked to.
+        """Approve a review task so a run that waits on it continues. A human gate: only when you were asked to.
 
         CLI: `eigenpal reviews approve <task>`
         Route: `POST /v1/reviews/{taskId}/approve`
@@ -687,7 +708,7 @@ class ReviewsResource:
         idempotency_key: str,
         reason: str,
     ) -> t.ReviewTaskDetail:
-        """Reject a review task; its run ends as failed.
+        """Reject a review task; a run that waits on it ends as failed.
 
         CLI: `eigenpal reviews reject <task>`
         Route: `POST /v1/reviews/{taskId}/reject`
@@ -715,6 +736,149 @@ class ReviewsResource:
         return self._core.request(
             "humanReviews.files.content.get",
             path={"taskId": task, "fileId": file},
+            binary=True,
+        )
+
+
+class VerificationQueuesResource:
+    def __init__(self, core: Core, impls: Dict[str, Any]) -> None:
+        self._core = core
+
+    def list(
+        self,
+        *,
+        archived: Optional[Literal["true", "false"]] = None,
+        project: Optional[str] = None,
+    ) -> Page[t.VerificationQueue]:
+        """The verification queues you can use, and the Studio page that manages each.
+
+        CLI: `eigenpal verification queues list`
+        Route: `GET /v1/verification/queues`
+
+        Returns a page; iterate it for every item.
+        """
+        return self._core.page(
+            "verification.queues.list",
+            query={"includeArchived": archived},
+            project=project,
+            project_in="query",
+            list_key="data",
+            paging="none",
+        )
+
+
+class VerificationResource:
+    def __init__(self, core: Core, impls: Dict[str, Any]) -> None:
+        self._core = core
+        self.queues = VerificationQueuesResource(core, impls)
+
+    def submit(
+        self,
+        queue_id: str,
+        data: Union[Dict[str, Any], List[Any]],
+        *,
+        idempotency_key: str,
+        fields: Optional[Dict[str, t.VerificationSubmitFieldsValue2]] = None,
+        documents: Optional[List[t.VerificationSubmitDocumentsItem2]] = None,
+        lineage: Optional[Dict[str, Any]] = None,
+        assigned_to: Optional[str] = None,
+        external_id: Optional[str] = None,
+        files: Optional[List[Union[t.VerificationSubmitFilesItem12, t.VerificationSubmitFilesItem22, t.VerificationSubmitFilesItem32]]] = None,
+    ) -> t.VerificationTask:
+        """Send a record to a queue for a person to check.
+
+        CLI: `eigenpal verification submit <queue> <record|@file|->`
+        Route: `POST /v1/verification/tasks`
+        """
+        return self._core.request(
+            "verification.tasks.create",
+            body={
+            "queue_id": queue_id,
+            "data": data,
+            "fields": fields,
+            "documents": documents,
+            "lineage": lineage,
+            "idempotency_key": idempotency_key,
+            "assigned_to": assigned_to,
+            "external_id": external_id,
+            "files": files,
+        },
+        )
+
+    def submit_run(
+        self,
+        queue_id: str,
+        run_id: str,
+        *,
+        idempotency_key: str,
+        assigned_to: Optional[str] = None,
+        external_id: Optional[str] = None,
+    ) -> t.VerificationTask:
+        """Send the output of a finished run to a queue for a person to check. The run stays as it is.
+
+        CLI: `eigenpal verification submit-run <queue> <run>`
+        Route: `POST /v1/verification/tasks/from-run`
+        """
+        return self._core.request(
+            "verification.tasks.fromRun",
+            body={
+            "queue_id": queue_id,
+            "run_id": run_id,
+            "idempotency_key": idempotency_key,
+            "assigned_to": assigned_to,
+            "external_id": external_id,
+        },
+        )
+
+    def get(
+        self,
+        task: str,
+        *,
+        wait: bool = False,
+        timeout: Optional[float] = None,
+    ) -> t.VerificationTask:
+        """The decision on a record you submitted: its status, and the corrected data once decided.
+
+        CLI: `eigenpal verification get <task>`
+        Route: `GET /v1/verification/tasks/{taskId}`
+
+        Waits with ``wait=True`` (``timeout`` in seconds, default 30 minutes).
+        """
+        return self._core.request(
+            "verification.tasks.get",
+            path={"taskId": task},
+            wait=Wait(enabled=wait, poll="verification.tasks.get", field="status", final=("approved", "rejected", "cancelled",), timeout=timeout),
+        )
+
+    def download(
+        self,
+        task: str,
+        file: str,
+    ) -> bytes:
+        """Download a document of a record you submitted.
+
+        CLI: `eigenpal verification download <task> <file>`
+        Route: `GET /v1/verification/tasks/{taskId}/files/{fileId}/content`
+        """
+        return self._core.request(
+            "verification.tasks.files.content.get",
+            path={"taskId": task, "fileId": file},
+            binary=True,
+        )
+
+    def evidence(
+        self,
+        task: str,
+        kind: str,
+    ) -> bytes:
+        """Download the lineage of a record: where each value came from and who changed it.
+
+        CLI: `eigenpal verification evidence <task> <source|result>`
+        Route: `GET /v1/verification/tasks/{taskId}/evidence/{kind}`
+        """
+        return self._core.request(
+            "verification.tasks.evidence.get",
+            path={"taskId": task, "kind": kind},
             binary=True,
         )
 
@@ -1225,6 +1389,7 @@ class EigenPalClientBase(ABC):
         self.releases = ReleasesResource(core, impls)
         self.datasets = DatasetsResource(core, impls)
         self.reviews = ReviewsResource(core, impls)
+        self.verification = VerificationResource(core, impls)
         self.variables = VariablesResource(core, impls)
         self.webhooks = WebhooksResource(core, impls)
         self.models = ModelsResource(core, impls)

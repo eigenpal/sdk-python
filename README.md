@@ -1,9 +1,18 @@
-# eigenpal
+<p align="center">
+  <a href="https://www.eigenpal.com">
+    <img src="https://raw.githubusercontent.com/eigenpal/cli/main/readme-logo.svg" alt="EigenPal" width="320" height="90" />
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://pypi.org/project/eigenpal/"><img src="https://img.shields.io/pypi/v/eigenpal?style=flat-square&color=1E8E1E" alt="PyPI version" /></a>
+  <a href="https://github.com/eigenpal/sdk-python/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-1E8E1E?style=flat-square&color=1E8E1E" alt="Apache 2.0 license" /></a>
+  <a href="https://docs.eigenpal.com/sdks/python"><img src="https://img.shields.io/badge/Docs-1E8E1E?style=flat-square&color=1E8E1E" alt="Python SDK documentation" /></a>
+</p>
+
+# EigenPal Python SDK
 
 Run, evaluate and release EigenPal automations from Python. The SDK shares routes with the CLI. For example, `client.runs.get(run)` corresponds to `eigenpal runs get <run>`. [Inspect triggers and deliveries](./docs/automations.md#inspect-triggers-and-deliveries) for both workflows and agents.
-
-[![PyPI](https://img.shields.io/pypi/v/eigenpal?color=3B5BDB&labelColor=555)](https://pypi.org/project/eigenpal/)
-[![license](https://img.shields.io/badge/license-Apache--2.0-3B5BDB?labelColor=555)](https://github.com/eigenpal/sdk-python/blob/main/LICENSE)
 
 ## Install
 

@@ -123,6 +123,8 @@ class AuthCheckResponse(Model):
     role: Optional[str]
     """The organization role of the key's user (owner, admin, member, viewer); null for a key with no member behind it (the service agent)."""
     scope: List[str]
+    modules: Optional[List[Literal["workflows", "agents", "parse", "extract", "verification", "evaluation", "promotion", "studio_editing", "process_discovery"]]] = None
+    """Modules available to this organization. Older installations can omit this field. Resource permissions still apply."""
     project: Optional[AuthCheckResponseProject1]
     """The project a project API key is limited to; null for an organization-wide key."""
     eigenpal_git: AuthCheckResponseEigenpalGit
@@ -241,7 +243,7 @@ class AutomationEmailTriggerInputMappingValue2(Model):
     """Used when the pointer is missing."""
 
 
-AutomationKind = Literal["workflow", "agent"]
+AutomationKind = Literal["workflow", "agent", "parser", "extractor"]
 
 class AutomationList(Model):
     data: List[AutomationSummary]
@@ -535,6 +537,8 @@ class CreatedProjectRelease(Model):
     """Null in a branch dry run that cannot number yet."""
     commit: Optional[str] = None
     build_id: Optional[str] = None
+    queues: Optional[List[str]] = None
+    queue_changes: Optional[List[CreatedProjectReleaseQueueChangesItem]] = None
     automations: Optional[List[CreatedProjectReleaseAutomations1Item]] = None
     """What the release holds: every workflow and agent of the build, each marked changed. Null in a branch dry run whose head is not built yet."""
     release: Optional[ProjectRelease] = None
@@ -556,9 +560,14 @@ class CreatedProjectRelease(Model):
     """GitHub and GitLab branch releases: the pull or merge request that lands the branch."""
 
 
+class CreatedProjectReleaseQueueChangesItem(Model):
+    name: str
+    change: Literal["added", "modified", "deleted"]
+
+
 class CreatedProjectReleaseAutomations1Item(Model):
     name: str
-    kind: Literal["workflow", "agent"]
+    kind: Literal["workflow", "agent", "parser", "extractor"]
     changed: bool
     """New or changed against the newest release before it (true in the first release)."""
     added: Optional[bool] = None
@@ -649,6 +658,10 @@ class DatasetExample(Model):
     automation_id: str
     """Automation that owns this example."""
     kind: AutomationKind
+    document_kind: Optional[Literal["parser", "extractor"]] = None
+    """For extractors, expected holds the complete customer data without evidence."""
+    expected_schema_warning: Optional[str] = None
+    """On extractor example detail, a mismatch with the current customer schema. Expected data is preserved."""
     input: Optional[Dict[str, Any]]
     """Input arguments used when this example is run. Null when listing with `include=metadata`."""
     expected: Any
@@ -1571,7 +1584,7 @@ class ProjectPromotion(Model):
     files: Optional[List[ProjectPromotionFilesItem]] = None
     """A dry run (`planned`): the files the request would change."""
     automations: Optional[List[ProjectPromotionAutomationsItem]] = None
-    """A dry run (`planned`): the automations those files belong to."""
+    """A dry run (`planned`): the automations and queues those files belong to."""
     branch: Optional[str] = None
     relabel: Optional[ProjectPromotionRelabel] = None
     """planned or requested: the next environment runs the same code under another release. The request changes no file and only records this release; once merged there the environment shows it, on the build it already runs."""
@@ -1608,8 +1621,9 @@ class ProjectPromotionFilesItem(Model):
 
 
 class ProjectPromotionAutomationsItem(Model):
-    kind: Literal["workflow", "agent"]
+    kind: Literal["workflow", "agent", "parser", "extractor", "queue"]
     name: str
+    change: Optional[Literal["added", "modified", "deleted"]] = None
 
 
 class ProjectPromotionRelabel(Model):
@@ -1700,10 +1714,12 @@ class ProjectReleaseDetail(Model):
     """Set while withdrawn: version ranges skip the release, its exact number still resolves."""
     live: bool
     """Its build is what is live here now."""
+    queues: Optional[List[str]] = None
+    """Queue names in this release. Older installations can omit this field."""
     automations: List[ProjectReleaseDetailAutomationsItem]
-    """Every workflow and agent of the release's build, then those it removed (removed)."""
+    """Automations in this release, followed by any removed from the previous release."""
     evals: List[ProjectReleaseDetailEvalsItem]
-    """The eval results recorded when the release's build went live: per workflow and per agent, its dataset run on the live version (an experiment). One left out ran none at that build: no dataset (or, for an agent, no evaluator), unchanged since an earlier build (its results stand), or project variables not set yet."""
+    """The eval results recorded when the release's build went live: per automation, its dataset run on the live version (an experiment). One left out ran none at that build: no dataset (or, for an agent, no evaluator), unchanged since an earlier build (its results stand), or project variables not set yet."""
 
 
 class ProjectReleaseDetailWithdrawn1(Model):
@@ -1713,7 +1729,7 @@ class ProjectReleaseDetailWithdrawn1(Model):
 
 class ProjectReleaseDetailAutomationsItem(Model):
     name: str
-    kind: Literal["workflow", "agent"]
+    kind: Literal["workflow", "agent", "parser", "extractor"]
     changed: bool
     """New or changed since the release numbered before it; true in the first release."""
     added: Optional[bool] = None
@@ -1725,8 +1741,8 @@ class ProjectReleaseDetailAutomationsItem(Model):
 class ProjectReleaseDetailEvalsItem(Model):
     automation: str
     automation_id: str
-    """The workflow or agent id, for its experiment page."""
-    kind: Literal["workflow", "agent"]
+    """The automation ID for its experiment page."""
+    kind: Literal["workflow", "agent", "parser", "extractor"]
     experiment_id: str
     state: str
     """Where the experiment stands, as runs say it."""
@@ -1761,6 +1777,7 @@ class ProjectRollback(Model):
     from_: ProjectRollbackFrom
     to: ProjectRollbackTo
     changed: List[str]
+    queue_changes: Optional[List[ProjectRollbackQueueChangesItem]] = None
     note: str
     """A rollback archives workflows and agents added after the target build. Runs in progress keep their original build."""
     release: Optional[str]
@@ -1791,6 +1808,11 @@ class ProjectRollbackTo(Model):
     id: str
     commit: str
     digest: Optional[str]
+
+
+class ProjectRollbackQueueChangesItem(Model):
+    name: str
+    change: Literal["added", "modified", "deleted"]
 
 
 class ProjectRollbackBody(Model):
@@ -1943,13 +1965,14 @@ class ProjectStatusLive1WaitingForBuilder1(Model):
 class ProjectStatusLive1Detected1(Model):
     commit_sha: Optional[str]
     """The build the automations were read from; null when no build succeeded yet."""
+    queues: Optional[List[str]] = None
     automations: List[ProjectStatusLive1Detected1AutomationsItem]
     problems: List[ProjectStatusLive1Detected1ProblemsItem]
     """Compile errors of the latest build when it failed, unreadable eval suites and dataset errors."""
 
 
 class ProjectStatusLive1Detected1AutomationsItem(Model):
-    kind: Literal["workflow", "agent"]
+    kind: Literal["workflow", "agent", "parser", "extractor"]
     slug: str
     file: str
     evals: Optional[ProjectStatusLive1Detected1AutomationsItemEvals1]
@@ -1999,7 +2022,7 @@ class ProjectStatusLive1Detected1ProblemsItem(Model):
 
 
 class ProjectStatusLive1Detected1ProblemsItemAutomation1(Model):
-    kind: Literal["workflow", "agent"]
+    kind: Literal["workflow", "agent", "parser", "extractor"]
     slug: str
 
 
@@ -2015,7 +2038,7 @@ class ProjectStatusPreviewsItem(Model):
     """`problem` already quotes the build's first error."""
     updated_at: str
     workflows: List[ProjectStatusPreviewsItemWorkflowsItem]
-    """The preview workflows of the branch the caller can open."""
+    """The preview workflows, parsers and extractors the caller can open."""
     agents: List[str]
     """The agents of the branch's previewed build the caller can open, by name. Each runs at the build's commit (`<agent>@<branch>`), also before it has ever been live."""
 
@@ -2040,6 +2063,7 @@ class ProjectStatusPreviewsItemBuild1(Model):
 class ProjectStatusPreviewsItemWorkflowsItem(Model):
     id: str
     name: str
+    document_kind: Optional[Literal["parser", "extractor"]] = None
 
 
 class ProjectStatusChecksItem(Model):
@@ -2359,11 +2383,16 @@ class ReviewList(Model):
 
 class ReviewListDataItem(Model):
     id: str
-    run_id: str
-    automation_id: str
+    run_id: Optional[str]
+    automation_id: Optional[str]
+    queue_id: Optional[str] = None
+    queue_name: Optional[str] = None
+    assigned_to: Optional[str] = None
+    assigned_to_name: Optional[str] = None
+    external_id: Optional[str] = None
     automation_name: str
     project: Optional[ReviewsListItemProject1] = None
-    source_kind: Literal["workflow_step", "agent_tool"]
+    source_kind: Literal["workflow_step", "agent_tool", "external", "past_run"]
     source_label: str
     status: Literal["pending", "approved", "rejected", "cancelled"]
     required_count: int
@@ -2403,11 +2432,16 @@ class ReviewRejectBody(Model):
 
 class ReviewTaskDetail(Model):
     id: str
-    run_id: str
-    automation_id: str
+    run_id: Optional[str]
+    automation_id: Optional[str]
+    queue_id: Optional[str] = None
+    queue_name: Optional[str] = None
+    assigned_to: Optional[str] = None
+    assigned_to_name: Optional[str] = None
+    external_id: Optional[str] = None
     automation_name: str
     project: Optional[ReviewTaskDetailProject1] = None
-    source_kind: Literal["workflow_step", "agent_tool"]
+    source_kind: Literal["workflow_step", "agent_tool", "external", "past_run"]
     source_label: str
     status: Literal["pending", "approved", "rejected", "cancelled"]
     required_count: int
@@ -2423,6 +2457,9 @@ class ReviewTaskDetail(Model):
     completed_by_name: Optional[str] = None
     """Name (or email) of the person who approved or rejected the task."""
     files: List[ReviewTaskDetailFilesItem]
+    source_run_id: Optional[str] = None
+    """The approved submission’s completed source run, only when the reviewer may open it."""
+    verification: Optional[ReviewTaskDetailVerification] = None
     input: Optional[Union[ReviewTaskDetailInput1, ReviewTaskDetailInput2]]
     """Non-file trigger input derived at read time. Null when every field is a file or external source id. omitted_too_large when the projection exceeds the review data byte limit."""
     machine_data: Union[Dict[str, Any], List[Any]]
@@ -2462,8 +2499,60 @@ class ReviewTaskDetailFilesItem(Model):
     size: Optional[int] = None
     field_name: Optional[str] = None
     artifact_path: str
+    sha256: Optional[str] = None
     role: Optional[Literal["run_input", "attachment"]] = None
     """run_input for authorized run input files; attachment for extra current-run files. Omitted on historical tasks and inferred at read time."""
+
+
+class ReviewTaskDetailVerification(Model):
+    fields: Optional[Dict[str, ReviewTaskDetailVerificationFieldsValue]] = None
+    documents: Optional[List[ReviewTaskDetailVerificationDocumentsItem]] = None
+    lineage: Optional[ReviewTaskDetailVerificationLineage] = None
+    rows: Optional[Dict[str, Optional[str]]] = None
+
+
+class ReviewTaskDetailVerificationFieldsValue(Model):
+    confidence: Optional[Union[Literal["low", "medium", "high"], float]] = None
+    source: Optional[List[ReviewTaskDetailVerificationFieldsValueSourceItem]] = None
+    entity: Optional[str] = None
+    needs_review: Optional[bool] = None
+    reason: Optional[str] = None
+    status: Optional[Literal["confirmed", "corrected", "added"]] = None
+    missing: Optional[bool] = None
+
+
+class ReviewTaskDetailVerificationFieldsValueSourceItem(Model):
+    document: str
+    page: Optional[int] = None
+    bbox: Optional[List[float]] = None
+    quote: Optional[str] = None
+
+
+class ReviewTaskDetailVerificationDocumentsItem(Model):
+    id: str
+    file_id: Optional[str] = None
+    filename: Optional[str] = None
+    mime_type: Optional[str] = None
+    page_count: Optional[int] = None
+    first_page: Optional[int] = None
+    sha256: Optional[str] = None
+    archive: Optional[ReviewTaskDetailVerificationDocumentsItemArchive] = None
+    rendered: Optional[ReviewTaskDetailVerificationDocumentsItemRendered] = None
+
+
+class ReviewTaskDetailVerificationDocumentsItemArchive(Model):
+    file_id: Optional[str] = None
+    filename: Optional[str] = None
+    path: str
+
+
+class ReviewTaskDetailVerificationDocumentsItemRendered(Model):
+    artifact_id: str
+
+
+class ReviewTaskDetailVerificationLineage(Model):
+    artifact_id: str
+    sha256: str
 
 
 class ReviewTaskDetailInput1(Model):
@@ -2507,7 +2596,7 @@ class RotateWebhookCredentialRequest(Model):
 
 class Run(Model):
     id: str
-    kind: Literal["workflow", "agent"]
+    kind: Literal["workflow", "agent", "parser", "extractor"]
     project: Optional[str]
     """Slug of the project of the automation that ran. Null once it is deleted."""
     automation: Optional[str]
@@ -2528,7 +2617,7 @@ class Run(Model):
     sample_rank: float
     """Deterministic pseudo-random rank in [0, 1) for this run within the organization. Use with a sample rate threshold to review a stable subset."""
     parent_run_id: Optional[str] = None
-    """Parent run id when this run was started by an invoke step. Omitted for top-level runs."""
+    """ID of the invoking run. Omitted for top-level runs and parents this caller cannot open."""
     timing: RunTiming
     trigger: RunTrigger
     eval: Optional[RunEval] = None
@@ -2577,7 +2666,7 @@ class RunExpected(Model):
 
 class RunAccepted(Model):
     id: str
-    kind: Literal["workflow", "agent"]
+    kind: Literal["workflow", "agent", "parser", "extractor"]
     project: Optional[str]
     """Slug of the project of the automation that ran. Null once it is deleted."""
     automation: Optional[str]
@@ -2625,7 +2714,7 @@ class RunBuild(Model):
 
 class RunCancelResponse(Model):
     id: str
-    kind: Literal["workflow", "agent"]
+    kind: Literal["workflow", "agent", "parser", "extractor"]
     state: Literal["queued", "running", "waiting", "succeeded", "failed", "cancelled"]
     """Where the run stands: queued, running, waiting (a person must act: see `reviewTaskId`), succeeded, failed, cancelled."""
     cancellation: RunCancelResponseCancellation
@@ -2755,7 +2844,7 @@ class RunExampleRun(Model):
 class RunExampleRunAutomation(Model):
     id: str
     name: Optional[str]
-    kind: Literal["workflow", "agent"]
+    kind: Literal["workflow", "agent", "parser", "extractor"]
 
 
 class RunExampleFilesItem(Model):
@@ -2816,7 +2905,7 @@ class RunList(Model):
 
 class RunListItem(Model):
     id: str
-    kind: Literal["workflow", "agent"]
+    kind: Literal["workflow", "agent", "parser", "extractor"]
     project: Optional[str]
     """Slug of the project of the automation that ran. Null once it is deleted."""
     automation: Optional[str]
@@ -2837,7 +2926,7 @@ class RunListItem(Model):
     sample_rank: float
     """Deterministic pseudo-random rank in [0, 1) for this run within the organization. Use with a sample rate threshold to review a stable subset."""
     parent_run_id: Optional[str] = None
-    """Parent run id when this run was started by an invoke step. Omitted for top-level runs."""
+    """ID of the invoking run. Omitted for top-level runs and parents this caller cannot open."""
     timing: RunTiming
     trigger: RunTrigger
     eval: Optional[RunEval] = None
@@ -3280,6 +3369,274 @@ class VariableSetResponseWarningsItem(Model):
     message: str
 
 
+class VerificationQueue(Model):
+    id: str
+    project_id: str
+    name: str
+    definition: VerificationQueueDefinition
+    archived_at: Optional[str]
+    can_submit: bool
+    can_review: bool
+    can_manage: bool
+
+
+class VerificationQueueDefinition(Model):
+    description: Optional[str] = None
+    instructions: Optional[str] = None
+    schema: Optional[Dict[str, Any]] = None
+    selection: Optional[Union[VerificationQueueDefinitionSelection1, VerificationQueueDefinitionSelection2, VerificationQueueDefinitionSelection3]] = None
+    webhook: Optional[str] = None
+    name: str
+    path: str
+
+
+class VerificationQueueDefinitionSelection1(Model):
+    include: Optional[List[str]] = None
+    """RFC 6901 pointers or wildcard patterns (for example `/items/* /amount`)"""
+    exclude: Optional[List[str]] = None
+    """RFC 6901 pointers removed after include expansion"""
+    fields: Optional[Dict[str, VerificationQueueDefinitionSelection1FieldsValue]] = None
+    """Per-field selection policy keyed by exact pointers or wildcard patterns. Exact beats the most specific wildcard; equally specific overlapping wildcards are rejected."""
+    mode: Literal["confidence"]
+    threshold: Union[Literal["low", "medium", "high"], float, str]
+    missing_confidence: Optional[Literal["review", "skip"]] = None
+
+
+class VerificationQueueDefinitionSelection1FieldsValue(Model):
+    review: Optional[Literal["always", "never", "skip"]] = None
+    """Always require review, or never/skip review for matching paths"""
+    threshold: Optional[Union[Literal["low", "medium", "high"], float, str]] = None
+    """Per-field confidence threshold; overrides the global threshold for matching paths"""
+
+
+class VerificationQueueDefinitionSelection2(Model):
+    include: Optional[List[str]] = None
+    """RFC 6901 pointers or wildcard patterns (for example `/items/* /amount`)"""
+    exclude: Optional[List[str]] = None
+    """RFC 6901 pointers removed after include expansion"""
+    fields: Optional[Dict[str, VerificationQueueDefinitionSelection2FieldsValue]] = None
+    """Per-field selection policy keyed by exact pointers or wildcard patterns. Exact beats the most specific wildcard; equally specific overlapping wildcards are rejected."""
+    mode: Literal["explicit"]
+
+
+class VerificationQueueDefinitionSelection2FieldsValue(Model):
+    review: Optional[Literal["always", "never", "skip"]] = None
+    """Always require review, or never/skip review for matching paths"""
+    threshold: Optional[Union[Literal["low", "medium", "high"], float, str]] = None
+    """Per-field confidence threshold; overrides the global threshold for matching paths"""
+
+
+class VerificationQueueDefinitionSelection3(Model):
+    include: Optional[List[str]] = None
+    """RFC 6901 pointers or wildcard patterns (for example `/items/* /amount`)"""
+    exclude: Optional[List[str]] = None
+    """RFC 6901 pointers removed after include expansion"""
+    fields: Optional[Dict[str, VerificationQueueDefinitionSelection3FieldsValue]] = None
+    """Per-field selection policy keyed by exact pointers or wildcard patterns. Exact beats the most specific wildcard; equally specific overlapping wildcards are rejected."""
+    mode: Literal["all"]
+
+
+class VerificationQueueDefinitionSelection3FieldsValue(Model):
+    review: Optional[Literal["always", "never", "skip"]] = None
+    """Always require review, or never/skip review for matching paths"""
+    threshold: Optional[Union[Literal["low", "medium", "high"], float, str]] = None
+    """Per-field confidence threshold; overrides the global threshold for matching paths"""
+
+
+class VerificationQueues(Model):
+    data: List[VerificationQueue]
+    next_cursor: None
+
+
+class VerificationResult(Model):
+    data: Union[Dict[str, Any], List[Any]]
+    fields: Optional[Dict[str, VerificationResultFieldsValue]] = None
+    documents: Optional[List[VerificationResultDocumentsItem]] = None
+    lineage: Optional[VerificationResultLineage] = None
+    rows: Dict[str, Optional[str]]
+    decision: Literal["approved", "rejected"]
+    reviewer_id: str
+    reason: Optional[str]
+    decided_at: str
+    patch: List[Union[VerificationResultPatchItem1, VerificationResultPatchItem2, VerificationResultPatchItem3]]
+
+
+class VerificationResultFieldsValue(Model):
+    confidence: Optional[Union[Literal["low", "medium", "high"], float]] = None
+    source: Optional[List[VerificationResultFieldsValueSourceItem]] = None
+    entity: Optional[str] = None
+    needs_review: Optional[bool] = None
+    reason: Optional[str] = None
+    status: Optional[Literal["confirmed", "corrected", "added"]] = None
+    missing: Optional[bool] = None
+
+
+class VerificationResultFieldsValueSourceItem(Model):
+    document: str
+    page: Optional[int] = None
+    bbox: Optional[List[float]] = None
+    quote: Optional[str] = None
+
+
+class VerificationResultDocumentsItem(Model):
+    id: str
+    file_id: Optional[str] = None
+    filename: Optional[str] = None
+    mime_type: Optional[str] = None
+    page_count: Optional[int] = None
+    first_page: Optional[int] = None
+    sha256: Optional[str] = None
+    archive: Optional[VerificationResultDocumentsItemArchive] = None
+    rendered: Optional[VerificationResultDocumentsItemRendered] = None
+
+
+class VerificationResultDocumentsItemArchive(Model):
+    file_id: Optional[str] = None
+    filename: Optional[str] = None
+    path: str
+
+
+class VerificationResultDocumentsItemRendered(Model):
+    artifact_id: str
+
+
+class VerificationResultLineage(Model):
+    artifact_id: str
+    sha256: str
+
+
+class VerificationResultPatchItem1(Model):
+    op: Literal["add", "replace"]
+    path: Union[Literal[""], str]
+    value: Any
+
+
+class VerificationResultPatchItem2(Model):
+    op: Literal["remove"]
+    path: Union[Literal[""], str]
+
+
+class VerificationResultPatchItem3(Model):
+    op: Literal["move"]
+    path: Union[Literal[""], str]
+    from_: Union[Literal[""], str]
+
+
+class VerificationRunSubmit(Model):
+    queue_id: str
+    idempotency_key: str
+    assigned_to: Optional[str] = None
+    """Signed-in Studio sessions only. A reviewer can claim their own task and a queue manager can assign an eligible reviewer. Omit when submitting with an API key."""
+    external_id: Optional[str] = None
+    run_id: str
+
+
+class VerificationSubmit(Model):
+    data: Union[Dict[str, Any], List[Any]]
+    fields: Optional[Dict[str, VerificationSubmitFieldsValue2]] = None
+    documents: Optional[List[VerificationSubmitDocumentsItem2]] = None
+    lineage: Optional[Dict[str, Any]] = None
+    queue_id: str
+    idempotency_key: str
+    assigned_to: Optional[str] = None
+    """Signed-in Studio sessions only. A reviewer can claim their own task and a queue manager can assign an eligible reviewer. Omit when submitting with an API key."""
+    external_id: Optional[str] = None
+    files: Optional[List[Union[VerificationSubmitFilesItem12, VerificationSubmitFilesItem22, VerificationSubmitFilesItem32]]] = None
+
+
+class VerificationSubmitFieldsValue(Model):
+    confidence: Optional[Union[Literal["low", "medium", "high"], float]] = None
+    source: Optional[List[VerificationSubmitFieldsValueSourceItem2]] = None
+    entity: Optional[str] = None
+    needs_review: Optional[bool] = None
+    reason: Optional[str] = None
+    status: Optional[Literal["confirmed", "corrected", "added"]] = None
+    missing: Optional[bool] = None
+
+
+class VerificationSubmitFieldsValueSourceItem(Model):
+    document: str
+    page: Optional[int] = None
+    bbox: Optional[List[float]] = None
+    quote: Optional[str] = None
+
+
+class VerificationSubmitDocumentsItem(Model):
+    id: str
+    file_id: Optional[str] = None
+    filename: Optional[str] = None
+    mime_type: Optional[str] = None
+    page_count: Optional[int] = None
+    first_page: Optional[int] = None
+    sha256: Optional[str] = None
+    archive: Optional[VerificationSubmitDocumentsItemArchive2] = None
+    rendered: Optional[VerificationSubmitDocumentsItemRendered2] = None
+
+
+class VerificationSubmitDocumentsItemArchive(Model):
+    file_id: Optional[str] = None
+    filename: Optional[str] = None
+    path: str
+
+
+class VerificationSubmitDocumentsItemRendered(Model):
+    artifact_id: str
+
+
+class VerificationSubmitFilesItem1(Model):
+    id: str
+    source: str
+    reference: Union[str, Dict[str, Union[str, bool]]]
+
+
+class VerificationSubmitFilesItem2(Model):
+    id: str
+    file_id: str
+    rendered_pdf: Optional[Union[VerificationSubmitFilesItem2RenderedPdf12, VerificationSubmitFilesItem2RenderedPdf22]] = None
+    """PDF used for page evidence on this Office document. Supply Base64 or a local reusable PDF upload and its SHA-256 digest."""
+
+
+class VerificationSubmitFilesItem2RenderedPdf1(Model):
+    sha256: str
+    file_id: str
+
+
+class VerificationSubmitFilesItem2RenderedPdf2(Model):
+    sha256: str
+    bytes_base64: str
+
+
+class VerificationSubmitFilesItem3(Model):
+    id: str
+    rendered_pdf: Optional[Union[VerificationSubmitFilesItem3RenderedPdf12, VerificationSubmitFilesItem3RenderedPdf22]] = None
+    """PDF used for page evidence on this Office document. Supply Base64 or a local reusable PDF upload and its SHA-256 digest."""
+    filename: str
+    mime_type: Optional[str] = None
+    bytes_base64: str
+    """Base64 without a data URL prefix."""
+
+
+class VerificationSubmitFilesItem3RenderedPdf1(Model):
+    sha256: str
+    file_id: str
+
+
+class VerificationSubmitFilesItem3RenderedPdf2(Model):
+    sha256: str
+    bytes_base64: str
+
+
+class VerificationTask(Model):
+    task_id: str
+    queue_id: str
+    status: Literal["pending", "approved", "rejected", "cancelled", "preparing"]
+    version: int
+    review_url: str
+    """Authenticated Studio path for a reviewer."""
+    external_id: Optional[str]
+    result: Optional[VerificationResult]
+
+
 class WebhookCredentials(Model):
     bearer: bool
     """A bearer secret exists."""
@@ -3364,11 +3721,16 @@ class WorkflowEvaluatorConfigResponse(Model):
 
 class ReviewsListItem(Model):
     id: str
-    run_id: str
-    automation_id: str
+    run_id: Optional[str]
+    automation_id: Optional[str]
+    queue_id: Optional[str] = None
+    queue_name: Optional[str] = None
+    assigned_to: Optional[str] = None
+    assigned_to_name: Optional[str] = None
+    external_id: Optional[str] = None
     automation_name: str
     project: Optional[ReviewsListItemProject1] = None
-    source_kind: Literal["workflow_step", "agent_tool"]
+    source_kind: Literal["workflow_step", "agent_tool", "external", "past_run"]
     source_label: str
     status: Literal["pending", "approved", "rejected", "cancelled"]
     required_count: int
@@ -3398,3 +3760,85 @@ class ReviewsListItemRun1(Model):
     """How the run started (`api`, `cli`, `manual`, `email`, `schedule`, ...)."""
     started_at: str
     """When the run was started."""
+
+
+class VerificationSubmitFieldsValue2(Model):
+    confidence: Optional[Union[Literal["low", "medium", "high"], float]] = None
+    source: Optional[List[VerificationSubmitFieldsValueSourceItem2]] = None
+    entity: Optional[str] = None
+    needs_review: Optional[bool] = None
+    reason: Optional[str] = None
+    status: Optional[Literal["confirmed", "corrected", "added"]] = None
+    missing: Optional[bool] = None
+
+
+class VerificationSubmitFieldsValueSourceItem2(Model):
+    document: str
+    page: Optional[int] = None
+    bbox: Optional[List[float]] = None
+    quote: Optional[str] = None
+
+
+class VerificationSubmitDocumentsItem2(Model):
+    id: str
+    file_id: Optional[str] = None
+    filename: Optional[str] = None
+    mime_type: Optional[str] = None
+    page_count: Optional[int] = None
+    first_page: Optional[int] = None
+    sha256: Optional[str] = None
+    archive: Optional[VerificationSubmitDocumentsItemArchive2] = None
+    rendered: Optional[VerificationSubmitDocumentsItemRendered2] = None
+
+
+class VerificationSubmitDocumentsItemArchive2(Model):
+    file_id: Optional[str] = None
+    filename: Optional[str] = None
+    path: str
+
+
+class VerificationSubmitDocumentsItemRendered2(Model):
+    artifact_id: str
+
+
+class VerificationSubmitFilesItem12(Model):
+    id: str
+    source: str
+    reference: Union[str, Dict[str, Union[str, bool]]]
+
+
+class VerificationSubmitFilesItem22(Model):
+    id: str
+    file_id: str
+    rendered_pdf: Optional[Union[VerificationSubmitFilesItem2RenderedPdf12, VerificationSubmitFilesItem2RenderedPdf22]] = None
+    """PDF used for page evidence on this Office document. Supply Base64 or a local reusable PDF upload and its SHA-256 digest."""
+
+
+class VerificationSubmitFilesItem2RenderedPdf12(Model):
+    sha256: str
+    file_id: str
+
+
+class VerificationSubmitFilesItem2RenderedPdf22(Model):
+    sha256: str
+    bytes_base64: str
+
+
+class VerificationSubmitFilesItem32(Model):
+    id: str
+    rendered_pdf: Optional[Union[VerificationSubmitFilesItem3RenderedPdf12, VerificationSubmitFilesItem3RenderedPdf22]] = None
+    """PDF used for page evidence on this Office document. Supply Base64 or a local reusable PDF upload and its SHA-256 digest."""
+    filename: str
+    mime_type: Optional[str] = None
+    bytes_base64: str
+    """Base64 without a data URL prefix."""
+
+
+class VerificationSubmitFilesItem3RenderedPdf12(Model):
+    sha256: str
+    file_id: str
+
+
+class VerificationSubmitFilesItem3RenderedPdf22(Model):
+    sha256: str
+    bytes_base64: str

@@ -164,6 +164,14 @@ def test_bodies_go_out_camel_case_and_user_data_untouched() -> None:
     assert body["overrides"] == {"steps": {"extractFields": {"invoiceTotal": 1}}}
 
 
+def test_older_servers_can_omit_module_and_queue_information() -> None:
+    client, _ = client_answering(
+        {("GET", "/v1/projects/finance-ops/releases/1.0.0"): {"version": "1.0.0"}}
+    )
+    assert client.releases.get("1.0.0").queues is None
+    assert types.AuthCheckResponse(ok=True).modules is None
+
+
 def test_project_verbs_send_wire_names_and_no_origin() -> None:
     client, sent = client_answering(
         {
