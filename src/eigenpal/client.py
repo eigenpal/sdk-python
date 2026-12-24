@@ -16,14 +16,14 @@ from eigenpal._core import DEFAULT_TIMEOUT_SECONDS, Core
 from eigenpal._files import has_file_input, inspect_upload_source, is_file_input, to_upload_tuple
 from eigenpal._generated import types as t
 from eigenpal._generated.resources import EigenPalClientBase
-from eigenpal._upload_file import upload_file
+from eigenpal._upload_file import (
+    DEFAULT_MULTIPART_MAX_BYTES,
+    MULTIPART_ENVELOPE_HEADROOM_BYTES,
+    upload_file,
+)
 from eigenpal._wait import wait_until
 from eigenpal.errors import EigenPalError
 from eigenpal.resources import RESOURCE_IMPLS, add_anonymizer_files, batch_settled, run_settled
-
-# Default to Vercel's ~4.5 MiB function body limit.
-DEFAULT_MULTIPART_MAX_BYTES = int(4.5 * 1024 * 1024)
-MULTIPART_ENVELOPE_HEADROOM_BYTES = 256 * 1024
 
 
 def _resolve_multipart_max_bytes(explicit: Union[int, None, Literal["env"]]) -> Optional[int]:

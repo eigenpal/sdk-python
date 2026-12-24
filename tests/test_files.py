@@ -943,3 +943,164 @@ def test_files_upload_http_chunked_from_path(
     result = client.files.upload(blob)
     assert result.id == "file_chunk"
     assert chunk_puts == [0, 1, 2]
+
+
+MIB = 1024 * 1024
+DOCUMENTS = "http://localhost:3000/v1/tools/anonymize/batches/anb_1/documents"
+
+
+def _mock_uploads(transport: str) -> dict[str, respx.Route]:
+    """The upload routes of a server that answers ``transport`` for the document."""
+    session = {
+        "transport": "http_chunked",
+        "uploadId": "fup_1",
+        "fileId": "file_1",
+        "chunkSizeBytes": 4 * MIB,
+        "chunkCount": 2,
+        "chunksUrl": "/v1/files/uploads/fup_1/chunks",
+        "completeUrl": "/v1/files/uploads/fup_1/complete",
+        "expiresAt": "2026-08-04T10:00:00.000Z",
+        "maxFileSizeBytes": 100 * MIB,
+    }
+    signed = {
+        "transport": "presigned_put",
+        "uploadId": "fup_1",
+        "fileId": "file_1",
+        "method": "PUT",
+        "url": "https://storage.example/pending",
+        "headers": {"content-type": "application/pdf"},
+        "completeUrl": "/v1/files/uploads/fup_1/complete",
+        "expiresAt": "2026-08-04T10:00:00.000Z",
+        "maxFileSizeBytes": 100 * MIB,
+    }
+    in_request = {"transport": "multipart", "url": "/v1/files", "maxFileSizeBytes": 100 * MIB}
+    base = "http://localhost:3000/v1/files/uploads"
+    return {
+        "create": respx.post(base).mock(
+            return_value=httpx.Response(
+                200,
+                json={"multipart": in_request, "presigned_put": signed}.get(transport, session),
+            )
+        ),
+        "chunks": respx.put(url__regex=r".*/v1/files/uploads/fup_1/chunks/\d+$").mock(
+            side_effect=lambda request: httpx.Response(
+                200,
+                json={
+                    "accepted": True,
+                    "chunkIndex": int(str(request.url).rsplit("/", 1)[-1]),
+                    "size": 4 * MIB,
+                },
+            )
+        ),
+        "delete": respx.delete(f"{base}/fup_1").mock(return_value=httpx.Response(200, json={})),
+    }
+
+
+def _add_document(
+    client: EigenPalClient,
+    size: int = 8 * MIB,
+    filename: str = "Žiadosť.pdf",
+    mime_type: str = "application/pdf",
+) -> object:
+    source = {"content": b"x" * size, "filename": filename, "mime_type": mime_type}
+    return client.anonymize_batches.add("anb_1", [{"file": source, "relative_path": "a/b"}])
+
+
+@respx.mock
+def test_anonymizer_large_document_goes_to_storage_first(client: EigenPalClient) -> None:
+    uploads = _mock_uploads("http_chunked")
+    documents = respx.post(DOCUMENTS).mock(
+        return_value=httpx.Response(201, json={"id": "and_1"})
+    )
+    _add_document(client)
+    assert documents.call_count == 1
+    body = documents.calls[0].request.content.decode()
+    assert "fup_1" in body and "Žiadosť.pdf" in body and "a/b" in body
+    assert 'name="file"' not in body
+    assert uploads["chunks"].call_count == 2
+    # The upload does not get the document's name; it is not completed (no route for it here).
+    assert json.loads(uploads["create"].calls[0].request.content)["filename"] == "document.pdf"
+
+
+@respx.mock
+def test_anonymizer_large_document_over_a_signed_url(client: EigenPalClient) -> None:
+    _mock_uploads("presigned_put")
+    storage = respx.put("https://storage.example/pending").mock(return_value=httpx.Response(200))
+    documents = respx.post(DOCUMENTS).mock(
+        return_value=httpx.Response(201, json={"id": "and_1"})
+    )
+    _add_document(client)
+    assert storage.call_count == 1
+    assert "fup_1" in documents.calls[0].request.content.decode()
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    ("filename", "mime_type", "session"),
+    [
+        ("calendar.ics", "text/calendar", ("document.txt", "text/plain")),
+        ("server.log", "application/octet-stream", ("document.txt", "text/plain")),
+        ("export", "application/x-ndjson", ("document.txt", "text/plain")),
+        ("page.html", "text/html", ("document.html", "text/html")),
+        (".pdf", "application/octet-stream", ("document.pdf", "application/octet-stream")),
+        ("Zmluva.Jan Novak", "application/pdf", ("document", "application/pdf")),
+    ],
+)
+def test_anonymizer_upload_gets_a_type_the_route_takes(
+    client: EigenPalClient, filename: str, mime_type: str, session: tuple[str, str]
+) -> None:
+    uploads = _mock_uploads("http_chunked")
+    documents = respx.post(DOCUMENTS).mock(
+        return_value=httpx.Response(201, json={"id": "and_1"})
+    )
+    _add_document(client, filename=filename, mime_type=mime_type)
+    asked = json.loads(uploads["create"].calls[0].request.content)
+    assert (asked["filename"], asked["contentType"]) == session
+    assert filename in documents.calls[0].request.content.decode()
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    ("transport", "size"),
+    [("multipart", 8 * MIB), ("http_chunked", MIB), ("http_chunked", 26 * MIB)],
+)
+def test_anonymizer_document_goes_in_the_request(
+    client: EigenPalClient, transport: str, size: int
+) -> None:
+    uploads = _mock_uploads(transport)
+    documents = respx.post(DOCUMENTS).mock(
+        return_value=httpx.Response(201, json={"id": "and_1"})
+    )
+    _add_document(client, size)
+    assert documents.call_count == 1
+    assert b'name="file"' in documents.calls[0].request.content
+    assert uploads["chunks"].call_count == 0
+
+
+@respx.mock
+def test_anonymizer_server_without_upload_id_gets_the_file(client: EigenPalClient) -> None:
+    uploads = _mock_uploads("http_chunked")
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if b'name="file"' in request.content:
+            return httpx.Response(201, json={"id": "and_1"})
+        return httpx.Response(400, json={"code": "bad_request", "message": "Missing file"})
+
+    documents = respx.post(DOCUMENTS).mock(side_effect=respond)
+    _add_document(client)
+    assert documents.call_count == 2
+    assert uploads["delete"].call_count == 1
+
+
+@respx.mock
+def test_anonymizer_refused_document_deletes_the_upload(client: EigenPalClient) -> None:
+    uploads = _mock_uploads("http_chunked")
+    documents = respx.post(DOCUMENTS).mock(
+        return_value=httpx.Response(
+            400, json={"code": "bad_request", "message": "The batch is full."}
+        )
+    )
+    with pytest.raises(EigenPalError, match="The batch is full"):
+        _add_document(client)
+    assert documents.call_count == 1
+    assert uploads["delete"].call_count == 1

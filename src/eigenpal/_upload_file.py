@@ -6,12 +6,13 @@ presigned URLs the server hands out, not to the API.
 
 from __future__ import annotations
 
+import re
 import uuid
-from typing import TYPE_CHECKING, Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, Optional, Tuple
 
 import httpx
 
-from eigenpal._files import inspect_upload_source, read_part
+from eigenpal._files import UploadSource, inspect_upload_source, read_part
 from eigenpal._upload import (
     PartUploadHttpError,
     annotate_multipart_complete_failure,
@@ -26,6 +27,10 @@ from eigenpal._upload_chunked import (
     upload_http_chunks,
 )
 from eigenpal.errors import EigenPalError
+
+# Default to Vercel's ~4.5 MiB function body limit.
+DEFAULT_MULTIPART_MAX_BYTES = int(4.5 * 1024 * 1024)
+MULTIPART_ENVELOPE_HEADROOM_BYTES = 256 * 1024
 
 if TYPE_CHECKING:
     from eigenpal._core import Core
@@ -45,6 +50,124 @@ def upload_file(
             "Cannot resume an upload from a non-seekable stream; pass a path or a seekable file.",
             status=0,
         )
+
+    def complete(upload_id: str) -> Any:
+        return core.request("files.uploads.complete", path={"uploadId": upload_id}, body={})
+
+    def send_in_request() -> Any:
+        content = read_part(source, 0, source.size) if source.content is None else source.content
+        data: Dict[str, Any] = {"purpose": purpose} if purpose else {}
+        response = core.raw(
+            "files.create",
+            files={"file": (source.filename, content, source.mime_type)},
+            data=data or None,
+        )
+        return core.decode("files.create", response)
+
+    return _send_source(
+        core,
+        source,
+        idempotency_key=idempotency_key,
+        purpose=purpose,
+        stored=complete,
+        fits=send_in_request,
+    )
+
+
+def send_form_with_file(
+    file: Tuple[str, bytes, str],
+    fields: Dict[str, str],
+    send: Callable[..., Any],
+    *,
+    core: "Core",
+    max_bytes: int,
+) -> Any:
+    """Send a form with one file to a route that takes it as ``file`` or as ``uploadId``.
+
+    The second is for a file that does not fit in one request to this server (EigenPal Cloud takes
+    4.5 MB): an upload session that is sent but not completed. The server says which: a server
+    without a request limit, and one that does not know ``uploadId`` here, get the file in the
+    request. ``send`` takes ``files`` and ``data`` as :meth:`Core.raw` does.
+    """
+    filename, content, _mime_type = file
+
+    def in_request() -> Any:
+        return send(files={"file": file}, data=fields or None)
+
+    budget = DEFAULT_MULTIPART_MAX_BYTES - MULTIPART_ENVELOPE_HEADROOM_BYTES
+    # Over the route's own limit there is nothing to gain from an upload.
+    if len(content) <= budget or len(content) > max_bytes:
+        return in_request()
+    upload_id = _upload_temporary_file(core, file)
+    if upload_id is None:
+        return in_request()
+    # Parts without a filename: a multipart form without a file.
+    form = {**fields, "uploadId": upload_id, "filename": filename}
+    try:
+        return send(files={name: (None, value) for name, value in form.items()})
+    except BaseException as error:
+        _abort_upload(core, upload_id)
+        # What servers up to 1.2 answer: they do not know ``uploadId`` on this route.
+        if not (
+            isinstance(error, EigenPalError)
+            and error.status == 400
+            and "Missing file" in str(error)
+        ):
+            raise
+    return in_request()
+
+
+#: Document types the upload route knows by their extension.
+_KNOWN_EXTENSIONS = frozenset(
+    "pdf docx pptx xlsx txt csv tsv md markdown json html htm xml yaml yml eml".split()
+)
+#: Text files it does not know: they are uploaded as ``text/plain``.
+_PLAIN_TEXT_EXTENSIONS = frozenset({"text", "log", "jsonl", "ndjson"})
+_TEXT_TYPE = re.compile(r"(text/|application/(xml|yaml|x-ndjson)\b)", re.IGNORECASE)
+
+
+def _upload_temporary_file(core: "Core", file: Tuple[str, bytes, str]) -> Optional[str]:
+    """Send a file to storage without completing the session, so it never becomes a file of the
+    organization, and answer its ``uploadId``; None when the server takes the file in one request.
+    The session does not get the file's name, only its type."""
+    filename, content, mime_type = file
+    match = re.search(r"\.([a-z0-9]+)$", filename, re.IGNORECASE)
+    extension = match.group(1).lower() if match else ""
+    session_name = "document"
+    if extension in _KNOWN_EXTENSIONS:
+        session_name = f"document.{extension}"
+    elif extension in _PLAIN_TEXT_EXTENSIONS or _TEXT_TYPE.match(mime_type):
+        session_name, mime_type = "document.txt", "text/plain"
+    source = UploadSource(
+        filename=session_name,
+        mime_type=mime_type,
+        size=len(content),
+        replayable=True,
+        content=content,
+    )
+    return _send_source(
+        core, source, stored=lambda upload_id: upload_id, fits=lambda: None
+    )
+
+
+def _abort_upload(core: "Core", upload_id: Optional[str]) -> None:
+    try:
+        core.request("files.uploads.abort", path={"uploadId": upload_id})
+    except Exception:
+        pass
+
+
+def _send_source(
+    core: "Core",
+    source: UploadSource,
+    *,
+    stored: Callable[[str], Any],
+    fits: Callable[[], Any],
+    idempotency_key: Optional[str] = None,
+    purpose: Optional[str] = None,
+) -> Any:
+    """Send the bytes the way the server says. ``stored`` ends a session whose bytes are in
+    storage; ``fits`` sends a file the server takes in one request."""
     negotiation = core.request(
         "files.uploads.create",
         body={
@@ -58,24 +181,14 @@ def upload_file(
     upload_id = getattr(negotiation, "upload_id", None)
 
     def abort() -> None:
-        try:
-            core.request("files.uploads.abort", path={"uploadId": upload_id})
-        except Exception:
-            pass
+        _abort_upload(core, upload_id)
 
     def complete() -> Any:
-        return core.request("files.uploads.complete", path={"uploadId": upload_id}, body={})
+        return stored(upload_id)
 
     transport = negotiation.transport
     if transport == "multipart":
-        content = read_part(source, 0, source.size) if source.content is None else source.content
-        data: Dict[str, Any] = {"purpose": purpose} if purpose else {}
-        response = core.raw(
-            "files.create",
-            files={"file": (source.filename, content, source.mime_type)},
-            data=data or None,
-        )
-        return core.decode("files.create", response)
+        return fits()
 
     if transport == "presigned_multipart":
         parts_ready = False

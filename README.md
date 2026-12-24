@@ -20,7 +20,7 @@ Run, evaluate and release EigenPal automations from Python. The SDK shares route
 pip install eigenpal
 ```
 
-Python 3.10 or newer. Get an API key in Studio under **Settings > API Keys**.
+Python 3.10 or newer. Create an API key in Studio under **Developer > API Keys**.
 
 ## Quick start
 

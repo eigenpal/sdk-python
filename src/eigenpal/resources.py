@@ -6,6 +6,7 @@ never a path string.
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Any, Dict, Iterator, List, Optional, Sequence
 
 from eigenpal._files import is_file_input, to_upload_tuple
@@ -17,7 +18,7 @@ from eigenpal._generated.resources import (
     FilesResource,
     RunsResource,
 )
-from eigenpal._upload_file import upload_file
+from eigenpal._upload_file import send_form_with_file, upload_file
 from eigenpal._wait import wait_until
 from eigenpal.errors import EigenPalError, EigenPalNotFoundError
 
@@ -204,6 +205,9 @@ class Files(FilesResource):
         return upload_file(self._core, file, idempotency_key=idempotency_key, purpose=purpose)
 
 
+#: Largest document the anonymizer takes.
+ANONYMIZER_MAX_BYTES = 25 * 1024 * 1024
+
 #: Document states that end an anonymizer wait.
 ANONYMIZER_SETTLED = frozenset({"ready", "reviewed", "failed"})
 
@@ -233,11 +237,12 @@ def add_anonymizer_files(core: Any, batch: str, files: Any) -> List[Any]:
             data["filename"] = filename
         if relative_path:
             data["relativePath"] = relative_path
-        response = core.raw(
-            "tools.anonymize.documents.create",
-            path={"batchId": batch},
-            files={"file": (filename or inferred, content, mime_type)},
-            data=data or None,
+        response = send_form_with_file(
+            (filename or inferred, content, mime_type),
+            data,
+            partial(core.raw, "tools.anonymize.documents.create", path={"batchId": batch}),
+            core=core,
+            max_bytes=ANONYMIZER_MAX_BYTES,
         )
         added.append(core.decode("tools.anonymize.documents.create", response))
     return added

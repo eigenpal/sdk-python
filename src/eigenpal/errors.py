@@ -36,7 +36,7 @@ class EigenPalAuthError(EigenPalError):
     def __init__(self, envelope: Optional[dict[str, Any]] = None) -> None:
         msg = _first_issue_message(envelope) or (
             "Invalid or missing API key. Generate one at studio.eigenpal.com → "
-            "Settings → API Keys; pass it as EigenPalClient(api_key=...) or "
+            "Developer → API Keys; pass it as EigenPalClient(api_key=...) or "
             "set EIGENPAL_API_KEY."
         )
         super().__init__(msg, status=401, envelope=envelope)
