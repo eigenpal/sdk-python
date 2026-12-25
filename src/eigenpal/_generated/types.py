@@ -2173,6 +2173,7 @@ class ProjectStatusPreviewsItemBuild1(Model):
 class ProjectStatusPreviewsItemWorkflowsItem(Model):
     id: str
     name: str
+    description: Optional[str]
     document_kind: Optional[Literal["parser", "extractor"]] = None
 
 
@@ -2746,7 +2747,7 @@ class Run(Model):
     human_reviews: Optional[List[RunHumanReviewTrailEntry]] = None
     """On a run read (`GET /runs/{id}`): every human review of the run, oldest first, with its decision, reviewer and time. The approval trail stays after the run ends. Omitted on list rows."""
     error: Optional[RunError] = None
-    """Structured processing failure, independent of the HTTP response status. Includes control.fail statusCode and step when known. Present on ended runs; null when no error is recorded. Absent while in flight."""
+    """Structured processing failure, independent of the HTTP response status. Includes control.fail statusCode, reason, details and step when known. Present on ended runs; null when no error is recorded. Absent while in flight."""
     output: Optional[Dict[str, Any]] = None
     """Succeeded runs only. Per-automation business result, not a generic schema. Absent until then."""
     artifacts: Optional[List[RunArtifact]] = None
@@ -2905,6 +2906,10 @@ class RunError(Model):
     """Human-readable failure explanation."""
     status_code: Optional[int] = None
     """HTTP-style business code configured by control.fail, not the API response status. Absent for untyped failures."""
+    reason: Optional[str] = None
+    """Business reason code the workflow gave with its rejection, such as WRONG_DOCUMENT_TYPE. Defined by the workflow, not by EigenPal. Absent when the workflow gave none."""
+    details: Optional[Dict[str, Any]] = None
+    """Small structured data the workflow gave with its rejection. Its shape is defined by the workflow and it may hold document data. Absent when the workflow gave none."""
     step: Optional[str] = None
     """Name of the control.fail step that rejected the run, when known."""
     retryable: bool
@@ -3064,7 +3069,7 @@ class RunListItem(Model):
     human_reviews: Optional[List[RunHumanReviewTrailEntry]] = None
     """On a run read (`GET /runs/{id}`): every human review of the run, oldest first, with its decision, reviewer and time. The approval trail stays after the run ends. Omitted on list rows."""
     error: Optional[RunError] = None
-    """Structured processing failure, independent of the HTTP response status. Includes control.fail statusCode and step when known. Present on ended runs; null when no error is recorded. Absent while in flight."""
+    """Structured processing failure, independent of the HTTP response status. Includes control.fail statusCode, reason, details and step when known. Present on ended runs; null when no error is recorded. Absent while in flight."""
 
 
 class RunRetry(Model):
