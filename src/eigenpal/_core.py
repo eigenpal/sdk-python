@@ -79,6 +79,33 @@ def _retry_after(response: httpx.Response) -> Optional[float]:
     return seconds if seconds >= 0 else None
 
 
+#: Marks a request to storage in ``request.extensions``.
+STORAGE_REQUEST = "eigenpal_storage"
+
+
+def _api_hooks(hooks: Dict[str, Any]) -> Dict[str, Any]:
+    """The caller's ``event_hooks``, for API requests only: a hook may add a token, and nothing
+    that belongs to the API goes to storage."""
+
+    def only_api(hook: Callable[[Any], None]) -> Callable[[Any], None]:
+        def run(message: Any) -> None:
+            request = message if isinstance(message, httpx.Request) else message.request
+            if STORAGE_REQUEST not in request.extensions:
+                hook(message)
+
+        return run
+
+    return {event: [only_api(hook) for hook in listed] for event, listed in hooks.items()}
+
+
+def _same_server(url: httpx.URL, other: httpx.URL) -> bool:
+    """The same origin, or its https twin: where httpx too keeps the API key on a redirect."""
+    ports = {"http": 80, "https": 443}
+    here = (url.scheme, url.host, url.port or ports.get(url.scheme))
+    there = (other.scheme, other.host, other.port or ports.get(other.scheme))
+    return here == there or (here == ("http", url.host, 80) and there == ("https", url.host, 443))
+
+
 class Core:
     def __init__(
         self,
@@ -91,7 +118,9 @@ class Core:
         default_headers: Optional[Dict[str, str]] = None,
         httpx_args: Optional[Dict[str, Any]] = None,
     ) -> None:
-        key = api_key or os.getenv("EIGENPAL_API_KEY")
+        # A key read from a file ends with a newline. httpx refuses such a header with an error that
+        # prints all of it, the key included.
+        key = (api_key or os.getenv("EIGENPAL_API_KEY") or "").strip()
         if not key:
             raise EigenPalError(
                 "Missing API key. Pass `EigenPalClient(api_key=...)` or set EIGENPAL_API_KEY.",
@@ -103,6 +132,9 @@ class Core:
         self.max_retries = max_retries
         self.sleep: Callable[[float], None] = time.sleep
         self.monotonic: Callable[[], float] = time.monotonic
+        client_args = dict(httpx_args or {})
+        if client_args.get("event_hooks"):
+            client_args["event_hooks"] = _api_hooks(client_args["event_hooks"])
         self.http = httpx.Client(
             timeout=timeout,
             headers={
@@ -110,7 +142,7 @@ class Core:
                 **build_telemetry_headers(),
                 **(default_headers or {}),
             },
-            **(httpx_args or {}),
+            **client_args,
         )
 
     def close(self) -> None:
@@ -129,12 +161,39 @@ class Core:
                 return base + path[3:]
         return base + path
 
+    def _request(
+        self, method: str, url: str, *, follow_redirects: bool, **kwargs: Any
+    ) -> httpx.Response:
+        """One request. A download may be answered with a redirect to signed storage: that request
+        carries nothing of the client (default headers, cookies, auth, event hooks)."""
+        response = self.http.request(method, url, follow_redirects=False, **kwargs)
+        redirects = 0
+        at_api = True
+        while follow_redirects and response.next_request is not None:
+            if redirects == self.http.max_redirects:
+                raise httpx.TooManyRedirects("Too many redirects.", request=response.request)
+            redirects += 1
+            following = response.next_request
+            at_api = at_api and _same_server(response.request.url, following.url)
+            if at_api:
+                response = self.http.send(following, follow_redirects=False)
+                continue
+            storage = httpx.Request(
+                following.method,
+                following.url,
+                headers={"User-Agent": build_telemetry_headers()["User-Agent"]},
+                extensions={"timeout": self.http.timeout.as_dict(), STORAGE_REQUEST: True},
+            )
+            response = self.http.send(storage, auth=None, follow_redirects=False)
+        return response
+
     def send(
         self,
         method: str,
         url: str,
         *,
         idempotent: bool = True,
+        follow_redirects: bool = False,
         **kwargs: Any,
     ) -> httpx.Response:
         """Send with retries; raise the typed error of a 4xx/5xx answer.
@@ -146,7 +205,7 @@ class Core:
         for attempt in range(self.max_retries + 1):
             can_retry = attempt < self.max_retries
             try:
-                response = self.http.request(method, url, **kwargs)
+                response = self._request(method, url, follow_redirects=follow_redirects, **kwargs)
             except httpx.TimeoutException as exc:
                 if idempotent and can_retry:
                     self.sleep(_backoff(attempt))
@@ -168,7 +227,11 @@ class Core:
                 self.sleep(delay if delay is not None else _backoff(attempt))
                 continue
             content_type = (response.headers.get("content-type") or "").lower()
-            if "html" in content_type:
+            # A gateway answers 413, 429 and 5xx with a page of its own; those keep their error
+            # class. A file of the API can be HTML: only the API names the file it sends.
+            gateway_page = status in (413, 429) or status >= 500
+            html_file = status < 400 and "content-disposition" in response.headers
+            if "html" in content_type and not gateway_page and not html_file:
                 raise EigenPalError(
                     f'Expected an API response but got Content-Type "{content_type}". '
                     "Set `base_url` to your EigenPal instance, e.g. \"https://api.eigenpal.com\".",
@@ -201,7 +264,6 @@ class Core:
         follow_redirects: bool = False,
     ) -> httpx.Response:
         spec = OPERATIONS[op]
-        # Downloads may redirect to signed storage (httpx drops the API key on another host).
         kwargs: Dict[str, Any] = {"params": _clean(query), "follow_redirects": follow_redirects}
         if files is not None:
             kwargs["files"] = files
@@ -280,7 +342,10 @@ class Core:
 
         def read() -> Any:
             ident = getattr(record, "id", None) or (path or {}).get("id")
-            return self.request(poll, path={**(path or {}), "id": ident})
+            # Reading a record again asks for the same parts of it (``expand``).
+            return self.request(
+                poll, path={**(path or {}), "id": ident}, query=query if poll == op else None
+            )
 
         return wait_until(self, read, wait.is_final, timeout=wait.timeout, first=record)
 
@@ -316,13 +381,40 @@ class Core:
         query: Optional[Dict[str, Any]] = None,
         body: Any = None,
     ) -> Any:
+        verb = method.upper()
         kwargs: Dict[str, Any] = {"params": _clean(query)}
         if body is not None:
             kwargs["json"] = body
         response = self.send(
-            method.upper(), self.url(path), idempotent=method.upper() != "POST", **kwargs
+            verb,
+            self.url(path),
+            idempotent=verb != "POST",
+            # A GET may be answered with a file, also from signed storage.
+            follow_redirects=verb == "GET",
+            **kwargs,
         )
-        return _json(response)
+        if verb == "HEAD":
+            return None
+        if _is_file(response):
+            return response.content
+        try:
+            return _json(response)
+        except ValueError:
+            # Text that no header marks as a file.
+            if "json" in (response.headers.get("content-type") or "").lower():
+                raise
+            return response.content
+
+
+def _is_file(response: httpx.Response) -> bool:
+    """Whether an answer is a file and not the JSON of a route. A file that is itself JSON is
+    parsed."""
+    content_type = (response.headers.get("content-type") or "").lower()
+    if re.search(r"[/+]json\b", content_type):
+        return False
+    return "content-disposition" in response.headers or not (
+        content_type == "" or content_type.startswith("text/plain")
+    )
 
 
 def _json(response: httpx.Response) -> Any:

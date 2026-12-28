@@ -165,7 +165,7 @@ class AutomationsResource:
     ) -> t.AutomationDetail:
         """An automation: inputs, output schema, variables, dataset and a ready run command.
 
-        CLI: `eigenpal automations get <automation>[@live]`
+        CLI: `eigenpal automations get [<project>/]<automation>[@live]`
         Route: `GET /v1/automations/{id}`
         """
         return self._core.request(
@@ -184,12 +184,12 @@ class RunsResource(ABC):
     def list(
         self,
         *,
-        tag: Optional[List[str]] = None,
+        tag: Optional[Union[str, List[str]]] = None,
         kind: Optional[Literal["workflow", "agent", "parser", "extractor"]] = None,
-        automation: Optional[List[str]] = None,
-        state: Optional[List[Literal["queued", "running", "waiting", "succeeded", "failed", "cancelled"]]] = None,
-        trigger: Optional[List[Literal["api", "cli", "manual", "webhook", "email", "eval", "workflow"]]] = None,
-        triggered_by: Optional[List[str]] = None,
+        automation: Optional[Union[str, List[str]]] = None,
+        state: Optional[Union[Literal["queued", "running", "waiting", "succeeded", "failed", "cancelled"], List[Literal["queued", "running", "waiting", "succeeded", "failed", "cancelled"]]]] = None,
+        trigger: Optional[Union[Literal["api", "cli", "manual", "webhook", "email", "eval", "workflow"], List[Literal["api", "cli", "manual", "webhook", "email", "eval", "workflow"]]]] = None,
+        triggered_by: Optional[Union[str, List[str]]] = None,
         batch_id: Optional[str] = None,
         example: Optional[str] = None,
         example_contains: Optional[str] = None,
@@ -199,12 +199,12 @@ class RunsResource(ABC):
         completed_after: Optional[str] = None,
         completed_before: Optional[str] = None,
         limit: Optional[int] = None,
-        ids: Optional[List[str]] = None,
+        ids: Optional[Union[str, List[str]]] = None,
         experiments: Optional[bool] = None,
         include_merged: Optional[bool] = None,
         parent: Optional[str] = None,
-        review_status: Optional[List[Literal["open", "closed", "wont_fix"]]] = None,
-        review_verdict: Optional[List[Literal["correct", "incorrect", "nit"]]] = None,
+        review_status: Optional[Union[Literal["open", "closed", "wont_fix"], List[Literal["open", "closed", "wont_fix"]]]] = None,
+        review_verdict: Optional[Union[Literal["correct", "incorrect", "nit"], List[Literal["correct", "incorrect", "nit"]]]] = None,
         has_review: Optional[bool] = None,
         no_review: Optional[bool] = None,
         has_corrections: Optional[bool] = None,
@@ -275,7 +275,7 @@ class RunsResource(ABC):
         self,
         run: str,
         *,
-        expand: Optional[List[Literal["input", "usage", "steps", "debug"]]] = None,
+        expand: Optional[Union[Literal["input", "usage", "steps", "debug"], List[Literal["input", "usage", "steps", "debug"]]]] = None,
         try_: Optional[int] = None,
         wait: bool = False,
         timeout: Optional[float] = None,
@@ -305,7 +305,7 @@ class RunsResource(ABC):
 
     @abstractmethod
     def download(self, *args: Any, **kwargs: Any) -> Any:
-        """Download the output files of a run (all of them without paths), or an input file by its input/ path.
+        """Download the files of a run: its output files (`output/...`), the files it was started with (`input/...`), the files of its review (`expected/...`) and, for an agent, the records of its work such as `trace.jsonl`. `paths` takes files or folders of them: `[\"output\"]` for the output files only.
 
         CLI: `eigenpal runs download <run> [path]...`
         Route: `GET /v1/runs/{id}/artifacts`
@@ -335,7 +335,7 @@ class RunsResource(ABC):
         self,
         run: str,
     ) -> t.RunCancelResponse:
-        """Cancel a queued, running or waiting run.
+        """Cancel a queued, running or waiting run and the runs it started.
 
         CLI: `eigenpal runs cancel <run>`
         Route: `POST /v1/runs/{id}/cancel`
@@ -543,7 +543,7 @@ class DatasetsReviewsResource(ABC):
     def list(
         self,
         *,
-        status: Optional[List[Literal["draft", "open", "paused", "closed", "cancelled"]]] = None,
+        status: Optional[Union[Literal["draft", "open", "paused", "closed", "cancelled"], List[Literal["draft", "open", "paused", "closed", "cancelled"]]]] = None,
         limit: Optional[int] = None,
         cursor: Optional[str] = None,
         project: Optional[str] = None,
@@ -1057,7 +1057,7 @@ class WebhooksResource:
         *,
         project: Optional[str] = None,
     ) -> t.WebhookCredentials:
-        """Which credentials the webhook of a workflow or agent has and who its runs act as. Values are never shown.
+        """Which credentials the webhook of a workflow or agent has and who last set one (`ownerId`). Values are never shown.
 
         CLI: `eigenpal webhooks get <automation>`
         Route: `GET /v1/automations/{id}/webhook`
@@ -1074,6 +1074,7 @@ class WebhooksResource:
         automation: str,
         *,
         kind: Literal["bearer", "url"],
+        dry_run: Optional[bool] = None,
         project: Optional[str] = None,
     ) -> t.IssuedWebhookCredential:
         """Create the secret URL or bearer secret of a webhook, or replace it. The new value is printed once.
@@ -1084,7 +1085,7 @@ class WebhooksResource:
         return self._core.request(
             "automations.webhook.rotate",
             path={"id": automation},
-            body={"kind": kind},
+            body={"kind": kind, "dry_run": dry_run},
             project=project,
             project_in="query",
         )
@@ -1579,7 +1580,9 @@ class EigenPalClientBase(ABC):
         CLI: `eigenpal promote [version]`
         Route: `POST /v1/projects/{id}/promote`
 
-        Waits with ``wait=True`` (``timeout`` in seconds, default 30 minutes).
+        Waits by default until the request into the next environment is open (``timeout`` in seconds, default 30 minutes).
+
+        The version is not live there when this answers: a person merges the request first.
         """
         raise NotImplementedError
 
@@ -1590,7 +1593,7 @@ class EigenPalClientBase(ABC):
         CLI: `eigenpal rollback [version]`
         Route: `POST /v1/projects/{id}/rollback`
 
-        Waits by default (``timeout`` in seconds, default 30 minutes).
+        The earlier build is live when this answers.
         """
         raise NotImplementedError
 

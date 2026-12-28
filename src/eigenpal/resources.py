@@ -6,10 +6,13 @@ never a path string.
 
 from __future__ import annotations
 
+import json
+import re
+from datetime import datetime, timedelta
 from functools import partial
-from typing import Any, Dict, Iterator, List, Optional, Sequence
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Set
 
-from eigenpal._files import is_file_input, to_upload_tuple
+from eigenpal._files import is_file_input, is_unnamed_file, to_upload_tuple, unnamed_file_error
 from eigenpal._generated.resources import (
     AnonymizeBatchesResource,
     DatasetsReviewsResource,
@@ -20,7 +23,7 @@ from eigenpal._generated.resources import (
 )
 from eigenpal._upload_file import send_form_with_file, upload_file
 from eigenpal._wait import wait_until
-from eigenpal.errors import EigenPalError, EigenPalNotFoundError
+from eigenpal.errors import EigenPalConflictError, EigenPalError, EigenPalNotFoundError
 
 RUN_FINAL = frozenset({"succeeded", "failed", "cancelled", "waiting"})
 EXPERIMENT_FINAL = frozenset({"succeeded", "failed", "cancelled"})
@@ -29,6 +32,29 @@ REVIEW_FINAL = frozenset({"closed", "cancelled"})
 
 def run_settled(run: Any) -> bool:
     return getattr(run, "state", None) in RUN_FINAL
+
+
+#: Output is stored in batches, so a followed run is read again from this long before its newest event.
+EVENTS_OVERLAP = timedelta(seconds=10)
+
+
+def _event_key(event: Any) -> str:
+    """What names an event across reads.
+
+    A step that runs again can keep its ids, with new times. When the whole run is tried again, output
+    of the try before moves from ``out:<step>:<attempt>:<seq>`` to
+    ``out:<step>~<try>:<attempt>:<seq>``: still the same output. A ``~`` in a step's own name is not
+    at that place. Lifecycle events have no id, and their status changes with the run.
+    """
+    name = re.sub(r"~[0-9]+(?=:[0-9]+:[0-9]+\Z)", "", event.id) if event.id else event.type
+    task = (event.metadata or {}).get("taskId")
+    return json.dumps([name, event.timestamp, task])
+
+
+def _shortly_before(timestamp: str) -> str:
+    # Python 3.10 reads no "Z".
+    since = datetime.fromisoformat(timestamp.replace("Z", "+00:00")) - EVENTS_OVERLAP
+    return since.isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 class Runs(RunsResource):
@@ -40,26 +66,42 @@ class Runs(RunsResource):
         follow: bool = False,
         poll_seconds: float = 2.0,
     ) -> Iterator[Any]:
-        """The run's events, oldest first, every page. With ``follow``, until the run is final."""
+        """The run's events, oldest first, every page. With ``follow``, until the run is final.
+
+        Each event comes once; one that is stored late comes after the newer ones already returned.
+        """
+        seen: Set[str] = set()
+        first = newest = ""
+
+        def unseen(start: Optional[str]) -> Iterator[Any]:
+            nonlocal first, newest
+            at = start
+            while True:
+                page = self._core.request("runs.events.list", path={"id": run}, query={"cursor": at})
+                for event in page.data:
+                    key = _event_key(event)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    first = first or event.timestamp
+                    newest = max(newest, event.timestamp)
+                    yield event
+                if not page.next_cursor or not page.data:
+                    return
+                at = page.next_cursor
+
+        yield from unseen(cursor)
+        if not follow:
+            return
         while True:
-            page = self._core.request(
-                "runs.events.list", path={"id": run}, query={"cursor": cursor}
-            )
-            yield from page.data
-            more = page.next_cursor
-            cursor = more or cursor
-            if more and page.data:
-                continue
-            if not follow:
-                return
             current = self._core.request("runs.get", path={"id": run})
             if run_settled(current):
-                rest = self._core.request(
-                    "runs.events.list", path={"id": run}, query={"cursor": cursor}
-                )
-                yield from rest.data
+                # Once more from the start: whatever was stored late, however late, is not lost.
+                yield from unseen(cursor)
                 return
             self._core.sleep(poll_seconds)
+            recent = _shortly_before(newest) if newest else ""
+            yield from unseen(recent if recent > first else cursor)
 
     def download(self, run: str, *, paths: Optional[Sequence[str]] = None) -> List[Dict[str, Any]]:
         """The files of a run (all, or these artifact paths) as ``{"path", "content"}``."""
@@ -69,7 +111,7 @@ class Runs(RunsResource):
             artifacts = [
                 a
                 for a in artifacts
-                if any(a.path == p or a.path.startswith(f"{p}/") for p in paths)
+                if any(a.path == p or a.path.startswith(p.rstrip("/") + "/") for p in paths)
             ]
         return [
             {
@@ -150,18 +192,32 @@ class DatasetsReviews(DatasetsReviewsResource):
     def comment(self, review: str, example: str, *, text: str, field: Optional[str] = None) -> Any:
         """Comment on one example of a review (optionally on one field)."""
         automation = self._automation(review)
-        detail = self._read(automation, review)
-        item = next(
-            (i for i in detail.items if example in (i.example_name, i.id)),
-            None,
-        )
-        if item is None:
-            raise EigenPalError(f"Example {example} is not in review {review}.", status=0)
-        return self._core.request(
-            "automations.datasetReviewRequests.updateItem",
-            path={"id": automation, "reviewId": review, "itemId": item.id},
-            body={"action": "comment", "comment": text, "field_path": field},
-        )
+
+        def send() -> Any:
+            detail = self._read(automation, review)
+            item = next(
+                (i for i in detail.items if example in (i.example_name, i.id)),
+                None,
+            )
+            if item is None:
+                raise EigenPalError(f"Example {example} is not in review {review}.", status=0)
+            return self._core.request(
+                "automations.datasetReviewRequests.updateItem",
+                path={"id": automation, "reviewId": review, "itemId": item.id},
+                body={
+                    "action": "comment",
+                    "comment": text,
+                    "field_path": field,
+                    "expected_updated_at": item.updated_at,
+                },
+            )
+
+        try:
+            return send()
+        except EigenPalConflictError:
+            # Someone changed the example between the read and the write. A comment only adds,
+            # so read it again once and send it for the example as it is now.
+            return send()
 
     def close(self, review: str) -> Any:
         """Close a review; open decisions stay as they are."""
@@ -173,11 +229,41 @@ class DatasetsReviews(DatasetsReviewsResource):
         )
 
 
+#: The ports that go with one ``security`` on almost every server.
+USUAL_SECURITY = {465: "tls", 587: "starttls"}
+
+
+def _keep_smtp_connection(stored: Any, config: Dict[str, Any]) -> Dict[str, Any]:
+    """An SMTP update must name ``port`` and ``security``. Those left out are the stored ones, as
+    long as they still belong together: for another host, or a port under another ``security``,
+    the API asks. A new port alone that is almost surely a mistake raises."""
+    if config.get("transport") != "smtp" or stored.transport != "smtp":
+        return config
+    if str(config.get("host", "")).strip() != stored.host:
+        return config
+    kept = {key: value for key, value in config.items() if value is not None}
+    port = kept.get("port", stored.port)
+    if "security" in kept:
+        if kept["security"] == stored.security:
+            kept["port"] = port
+        return kept
+    usual = USUAL_SECURITY.get(port)
+    if port != stored.port and usual and usual != stored.security:
+        raise EigenPalError(
+            f'Port {port} usually goes with security "{usual}", but this server has '
+            f'"{stored.security}". Set security too: "{usual}", or "{stored.security}" to keep it.',
+            status=0,
+        )
+    return {**kept, "port": port, "security": stored.security}
+
+
 class EmailServers(EmailServersResource):
     def set(self, name: str, **config: Any) -> Any:
         """Create the server of this name, or update it (secrets are write-only).
 
-        ``config`` takes the fields of the server in Python names (``from_email=...``).
+        ``config`` takes the fields of the server in Python names (``from_email=...``). An update of
+        the same SMTP host keeps the stored ``port`` and ``security`` when they are left out; a new port that
+        usually goes with another ``security`` raises until you name that too.
         """
         cursor: Optional[str] = None
         while True:
@@ -185,7 +271,9 @@ class EmailServers(EmailServersResource):
             for server in page.data:
                 if server.name == name:
                     return self._core.request(
-                        "emailServers.update", path={"id": server.id}, body=config
+                        "emailServers.update",
+                        path={"id": server.id},
+                        body=_keep_smtp_connection(server, config),
                     )
             cursor = page.next_cursor
             if not cursor:
@@ -217,6 +305,19 @@ def batch_settled(batch: Any) -> bool:
     return all(d.status in ANONYMIZER_SETTLED for d in batch.documents)
 
 
+def check_anonymizer_files(files: Any) -> None:
+    """Refuse files without a name, before the first one is sent."""
+    entries = files if isinstance(files, (list, tuple)) else [files]
+    for index, entry in enumerate(entries, start=1):
+        wrapped = isinstance(entry, dict) and "file" in entry and not is_file_input(entry)
+        source = entry["file"] if wrapped else entry
+        # The name beside an open file is enough, but not beside raw bytes: those are no file input.
+        if wrapped and entry.get("filename") and hasattr(source, "read"):
+            continue
+        if is_unnamed_file(source):
+            raise unnamed_file_error(f"File {index}")
+
+
 def add_anonymizer_files(core: Any, batch: str, files: Any) -> List[Any]:
     """Upload files into a batch, one request each, in order (the order is their position).
 
@@ -225,6 +326,7 @@ def add_anonymizer_files(core: Any, batch: str, files: Any) -> List[Any]:
     folder in the batch.
     """
     entries = files if isinstance(files, (list, tuple)) else [files]
+    check_anonymizer_files(files)
     added: List[Any] = []
     for entry in entries:
         wrapped = isinstance(entry, dict) and "file" in entry and not is_file_input(entry)

@@ -4,9 +4,12 @@ explicit dict descriptor."""
 
 from __future__ import annotations
 
+import io
 import json
+import tempfile
 from io import BytesIO
 from pathlib import Path
+from typing import Iterator
 
 import httpx
 import pytest
@@ -19,7 +22,12 @@ from eigenpal._upload import (
     should_abort_multipart_upload_session,
     storage_upload_timeout,
 )
-from eigenpal.errors import EigenPalError
+from eigenpal.errors import (
+    EigenPalError,
+    EigenPalPayloadTooLargeError,
+    EigenPalRateLimitError,
+    EigenPalServerError,
+)
 
 
 
@@ -83,6 +91,127 @@ def test_file_download_follows_signed_storage_redirect(client: EigenPalClient) -
     assert client.files.download("file_123") == b"large-file-bytes"
     assert storage.called
     assert "authorization" not in storage.calls.last.request.headers
+
+
+def test_a_download_redirected_to_storage_carries_nothing_of_the_client() -> None:
+    """The caller's headers may hold a token of a gateway; storage is not behind it."""
+    sent: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        locations = {
+            "/v1/files/file_1/content": "/v1/moved",
+            # Another port of the same host is another server.
+            "/v1/moved": "http://localhost:9000/file_1?signature=s",
+            "/file_1": "https://region.storage.example/file_1?signature=s",
+        }
+        if request.url.host == "region.storage.example":
+            return httpx.Response(200, content=b"bytes")
+        cookie = {"Set-Cookie": "session=s"}
+        location = {"Location": locations[request.url.path]}
+        return httpx.Response(302, headers={**location, **cookie})
+
+    def add_token(request: httpx.Request) -> None:
+        request.headers["X-Gateway-Token"] = "of-a-hook"
+
+    client = EigenPalClient(
+        api_key="test-key",
+        base_url="http://localhost:3000",
+        default_headers={"X-Team": "finance"},
+        httpx_args={
+            "transport": httpx.MockTransport(handler),
+            "cookies": {"gateway": "s"},
+            "event_hooks": {"request": [add_token]},
+        },
+    )
+
+    assert client.files.download("file_1") == b"bytes"
+    api, storage = sent[:2], sent[2:]
+    for request in api:
+        assert request.headers["authorization"] == "Bearer test-key"
+        assert request.headers["x-team"] == "finance"
+        assert request.headers["x-gateway-token"] == "of-a-hook"
+    assert [str(request.url) for request in storage] == [
+        "http://localhost:9000/file_1?signature=s",
+        "https://region.storage.example/file_1?signature=s",
+    ]
+    for request in storage:
+        assert set(request.headers) <= {"host", "user-agent"}
+
+
+class GatewayAuth(httpx.Auth):
+    """Swaps the API key for a header of its own, as some gateways want it."""
+
+    def auth_flow(self, request: httpx.Request) -> Iterator[httpx.Request]:
+        request.headers.pop("authorization", None)
+        request.headers["X-Gateway"] = "s"
+        yield request
+
+
+@pytest.mark.parametrize("redirects, follows", [(0, True), (2, True), (3, False)])
+def test_a_download_follows_as_many_redirects_as_the_client_allows(
+    redirects: int, follows: bool
+) -> None:
+    sent: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        if len(sent) > redirects:
+            return httpx.Response(200, content=b"bytes")
+        return httpx.Response(302, headers={"Location": f"/v1/moved/{len(sent)}"})
+
+    client = EigenPalClient(
+        api_key="test-key",
+        base_url="http://localhost:3000",
+        max_retries=0,
+        httpx_args={
+            "transport": httpx.MockTransport(handler),
+            "auth": GatewayAuth(),
+            "max_redirects": 2,
+        },
+    )
+    if follows:
+        assert client.files.download("file_1") == b"bytes"
+    else:
+        with pytest.raises(httpx.TooManyRedirects):
+            client.files.download("file_1")
+    # The same host is the API, whatever the requests authenticate with.
+    assert all(request.headers["x-gateway"] == "s" for request in sent)
+
+
+@respx.mock
+def test_an_html_file_downloads_and_a_page_of_another_host_does_not(client: EigenPalClient) -> None:
+    route = respx.get("http://localhost:3000/v1/files/file_page/content")
+    page = {"content-type": "text/html", "content-disposition": 'attachment; filename="page.html"'}
+    route.mock(return_value=httpx.Response(200, headers=page, content=b"<html>stored</html>"))
+    assert client.files.download("file_page") == b"<html>stored</html>"
+
+    route.mock(return_value=httpx.Response(200, html="<html>wrong host</html>"))
+    with pytest.raises(EigenPalError, match="Set `base_url`"):
+        client.files.download("file_page")
+
+
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [
+        (413, EigenPalPayloadTooLargeError),
+        (429, EigenPalRateLimitError),
+        (502, EigenPalServerError),
+    ],
+)
+@respx.mock
+def test_an_html_error_page_of_a_gateway_keeps_its_error_class(
+    status: int, expected: type[EigenPalError]
+) -> None:
+    client = EigenPalClient(api_key="eg_test_key", base_url="http://localhost:3000", max_retries=0)
+    respx.get("http://localhost:3000/v1/runs/exec_1").mock(
+        return_value=httpx.Response(status, headers={"retry-after": "7"}, html="<html>gateway</html>")
+    )
+    with pytest.raises(expected) as caught:
+        client.runs.get("exec_1")
+    assert caught.value.status == status
+    if isinstance(caught.value, EigenPalRateLimitError):
+        assert caught.value.retry_after == 7
 
 
 @respx.mock
@@ -262,6 +391,75 @@ def test_files_upload_uses_storage_direct_transport_without_api_auth(
     assert result.id == "file_1"
     assert storage.calls.last.request.headers.get("authorization") is None
     assert storage.calls.last.request.headers["content-type"] == "text/plain"
+
+
+@pytest.mark.parametrize("transport", ["presigned_put", "presigned_multipart"])
+@pytest.mark.parametrize("from_path", [True, False])
+def test_large_uploads_use_the_connection_settings_of_the_client(
+    transport: str, from_path: bool, tmp_path: Path
+) -> None:
+    """A proxy, own certificates or a transport in ``httpx_args`` hold for storage too, and
+    nothing that belongs to the API goes there."""
+    to_storage: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        request.read()
+        if request.url.host == "storage.example":
+            to_storage.append(request)
+            return httpx.Response(200)
+        path = request.url.path
+        if path == "/v1/files/uploads":
+            session = {
+                "transport": transport,
+                "uploadId": "fup_1",
+                "fileId": "file_1",
+                "url": "https://storage.example/pending?signature=s",
+                "headers": {"Content-Type": "text/plain"},
+                "partSizeBytes": 5,
+                "partCount": 1,
+            }
+            return httpx.Response(200, json=session)
+        if path.endswith("/parts") and request.method == "GET":
+            parts = [{"partNumber": 1, "etag": "e", "size": 5}] if to_storage else []
+            return httpx.Response(200, json={"parts": parts})
+        if path.endswith("/parts"):
+            part = {"url": "https://storage.example/pending?signature=s", "headers": {}}
+            return httpx.Response(200, json={**part, "partSizeBytes": 5})
+        return httpx.Response(200, json={"id": "file_1", "filename": "input.txt"})
+
+    hooked: list[str] = []
+
+    def add_token(request: httpx.Request) -> None:
+        request.headers["Authorization"] = "Bearer of-a-gateway"
+        hooked.append(f"request {request.url.host}")
+
+    client = EigenPalClient(
+        api_key="test-key",
+        base_url="http://localhost:3000",
+        default_headers={"X-Team": "finance"},
+        httpx_args={
+            "transport": httpx.MockTransport(handler),
+            "params": {"team": "finance"},
+            "cookies": {"session": "s"},
+            "auth": ("user", "word"),
+            "event_hooks": {
+                "request": [add_token],
+                "response": [lambda response: hooked.append(f"response {response.url.host}")],
+            },
+        },
+    )
+    path = tmp_path / "input.txt"
+    path.write_bytes(b"hello")
+    file = path if from_path else {"content": b"hello", "filename": "input.txt"}
+
+    assert client.files.upload(file).id == "file_1"
+    (put,) = to_storage
+    assert (put.method, put.content) == ("PUT", b"hello")
+    assert str(put.url) == "https://storage.example/pending?signature=s"
+    assert put.headers["content-length"] == "5"
+    assert not {"authorization", "cookie", "x-team", "x-eigenpal-sdk"} & set(put.headers)
+    # The caller's hooks run for the API only.
+    assert set(hooked) == {"request localhost", "response localhost"}
 
 
 @respx.mock
@@ -492,14 +690,55 @@ def test_multiple_files_all_present(tmp_path: Path, client: EigenPalClient) -> N
     assert 'filename="b.pdf"' in body
 
 
+class _Stdin(io.BytesIO):
+    """``python run.py < invoice.pdf``: seekable, with a name that is not one."""
+
+    name = "<stdin>"
+
+
+@pytest.mark.parametrize(
+    "file",
+    [
+        b"data",
+        bytearray(b"data"),
+        BytesIO(b"data"),
+        {"content": b"data"},
+        {"content": b"data", "filename": ""},
+        tempfile.TemporaryFile(),
+        _Stdin(b"data"),
+    ],
+    ids=["bytes", "bytearray", "BytesIO", "no filename", "empty filename", "TemporaryFile", "stdin"],
+)
+@respx.mock(assert_all_called=False)
+def test_a_file_without_a_name_is_refused_before_anything_is_sent(
+    respx_mock: respx.MockRouter, client: EigenPalClient, file: object
+) -> None:
+    anything = respx_mock.route().mock(return_value=httpx.Response(500))
+    named = {"content": b"data", "filename": "a.pdf"}
+    for call, start in (
+        (lambda: client.run("invoice", input={"contract": file}), 'The file for input "contract"'),
+        (lambda: client.files.upload(file), "The file"),
+        (lambda: client.anonymize([named, file]), "File 2"),
+    ):
+        with pytest.raises(EigenPalError) as refused:
+            call()
+        assert str(refused.value) == (
+            f"{start} has no name. "
+            'Pass {"content": data, "filename": "invoice.pdf"} instead: '
+            "the file type is read from the name."
+        )
+    with pytest.raises(EigenPalError, match="File 1 has no name"):
+        client.anonymize({"file": b"data", "filename": "a.pdf"})
+    assert not anything.called
+
+
 @respx.mock
-def test_bytesio_uploads_with_default_filename(client: EigenPalClient) -> None:
+def test_bytes_with_a_filename_upload_under_it(client: EigenPalClient) -> None:
     route = respx.post("http://localhost:3000/v1/runs").mock(
         return_value=httpx.Response(202, json=run_accepted(id="exec_abc"))
     )
 
     buf = BytesIO(b"data")
-    # BytesIO has no .name → falls back to "file"
     client.run(
         "invoice",
         input={"contract": {"content": buf.getvalue(), "filename": "named.bin"}},
@@ -818,17 +1057,8 @@ def test_files_upload_reuploads_listed_part_without_size(client: EigenPalClient)
 
 
 @respx.mock
-def test_files_upload_uses_storage_timeout_not_api_timeout(
-    client: EigenPalClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    captured: list[object] = []
-    original_put = httpx.put
-
-    def spy_put(*args: object, **kwargs: object) -> httpx.Response:
-        captured.append(kwargs.get("timeout"))
-        return original_put(*args, **kwargs)
-
-    monkeypatch.setattr(httpx, "put", spy_put)
+def test_files_upload_uses_storage_timeout_not_api_timeout(client: EigenPalClient) -> None:
+    captured: list[dict[str, object]] = []
     uploaded: set[int] = set()
     respx.post("http://localhost:3000/v1/files/uploads").mock(
         return_value=httpx.Response(
@@ -866,7 +1096,11 @@ def test_files_upload_uses_storage_timeout_not_api_timeout(
         )
     )
     respx.put("https://storage.example/part-1").mock(
-        side_effect=lambda request: (uploaded.add(1) or httpx.Response(200))
+        side_effect=lambda request: (
+            captured.append(request.extensions["timeout"])
+            or uploaded.add(1)
+            or httpx.Response(200)
+        )
     )
     respx.post("http://localhost:3000/v1/files/uploads/fup_timeout/complete").mock(
         return_value=httpx.Response(
@@ -877,10 +1111,9 @@ def test_files_upload_uses_storage_timeout_not_api_timeout(
     client.files.upload({"content": b"note", "filename": "note.txt"})
     assert captured
     for timeout in captured:
-        assert isinstance(timeout, httpx.Timeout)
-        assert timeout.write is None
-        assert timeout.read is None
-        assert timeout.connect == client._core.timeout
+        assert timeout["write"] is None
+        assert timeout["read"] is None
+        assert timeout["connect"] == client._core.timeout
     assert client._core.http.timeout.write == client._core.timeout
     assert client._core.http.timeout.read == client._core.timeout
 
@@ -1104,3 +1337,51 @@ def test_anonymizer_refused_document_deletes_the_upload(client: EigenPalClient) 
         _add_document(client)
     assert documents.call_count == 1
     assert uploads["delete"].call_count == 1
+
+
+def test_api_answers_a_file_as_bytes_also_from_storage() -> None:
+    answers = {
+        "/v1/runs/exec_1/artifacts/output/a.xlsx": httpx.Response(
+            302, headers={"location": "https://storage.test/a?signature=s"}
+        ),
+        "/a": httpx.Response(
+            200, content=b"PK\xf7", headers={"content-type": "application/octet-stream"}
+        ),
+        "/v1/text": httpx.Response(
+            200, text="hello", headers={"content-disposition": 'attachment; filename="a.txt"'}
+        ),
+        "/v1/plain": httpx.Response(200, text="hello"),
+        "/v1/json": httpx.Response(200, json={"someKey": 1}),
+        "/v1/none": httpx.Response(204),
+    }
+    client = EigenPalClient(
+        api_key="test",
+        base_url="https://api.test",
+        httpx_args={"transport": httpx.MockTransport(lambda request: answers[request.url.path])},
+    )
+    assert client.api("GET", "/v1/runs/exec_1/artifacts/output/a.xlsx") == b"PK\xf7"
+    assert client.api("GET", "/v1/text") == b"hello"
+    assert client.api("GET", "/v1/json") == {"someKey": 1}
+    assert client.api("GET", "/v1/plain") == b"hello"
+    assert client.api("GET", "/v1/none") is None
+    assert client.api("HEAD", "/v1/text") is None
+
+
+def test_runs_download_takes_a_folder_with_and_without_a_slash() -> None:
+    def answer(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/artifacts"):
+            files = [
+                {"path": path, "name": path, "role": path.split("/")[0]}
+                for path in ("output/a.txt", "input/b.txt")
+            ]
+            return httpx.Response(200, json={"data": files})
+        return httpx.Response(200, content=b"bytes")
+
+    client = EigenPalClient(
+        api_key="test",
+        base_url="https://api.test",
+        httpx_args={"transport": httpx.MockTransport(answer)},
+    )
+    for folder in ("output", "output/"):
+        files = client.runs.download("exec_1", paths=[folder])
+        assert [file["path"] for file in files] == ["output/a.txt"]

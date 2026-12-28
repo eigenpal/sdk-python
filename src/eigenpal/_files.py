@@ -42,6 +42,34 @@ def is_file_input(value: Any) -> bool:
     return False
 
 
+def _handle_name(handle: Any) -> Optional[str]:
+    """The name of an open file; None for standard input and for a file opened by its number
+    (``os.fdopen``, ``TemporaryFile``)."""
+    name = getattr(handle, "name", None)
+    return name if isinstance(name, str) and name not in {"", "<stdin>"} else None
+
+
+def is_unnamed_file(value: Any) -> bool:
+    """A file, or bytes meant as one, without a name: the server cannot tell its type."""
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return True
+    if isinstance(value, dict):
+        content, filename = value.get("content"), value.get("filename")
+        return isinstance(content, (bytes, bytearray, memoryview)) and not filename
+    if isinstance(value, Path) or not hasattr(value, "read"):
+        return False
+    return not _handle_name(value)
+
+
+def unnamed_file_error(file: str) -> EigenPalError:
+    return EigenPalError(
+        f"{file} has no name. "
+        'Pass {"content": data, "filename": "invoice.pdf"} instead: '
+        "the file type is read from the name.",
+        status=0,
+    )
+
+
 def has_file_input(input_dict: Optional[dict[str, Any]]) -> bool:
     if not input_dict:
         return False
@@ -113,8 +141,8 @@ def inspect_upload_source(value: Any) -> UploadSource:
     handle.seek(0, os.SEEK_END)
     size = handle.tell()
     handle.seek(position)
-    name = getattr(handle, "name", None)
-    if isinstance(name, str) and name not in {"", "<stdin>"}:
+    name = _handle_name(handle)
+    if name:
         filename = Path(name).name
         path = name if os.path.isfile(name) else None
     else:

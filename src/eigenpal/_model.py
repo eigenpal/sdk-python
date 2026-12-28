@@ -99,16 +99,19 @@ def _by_attr(name: str) -> Dict[str, Tuple[str, Any]]:
 
 
 def _score(name: str, keys: Iterable[str], get: Any, wire: bool) -> Optional[int]:
-    """How well a dict fits a record: ``None`` when a discriminator differs."""
+    """How well a dict fits a record: ``None`` when a discriminator differs, best when one matches."""
     fields, required, literals, _extra = _tables()[0][name]
     to_wire_key = {attr: w for w, (attr, _s) in fields.items()}
     present = {k if wire else to_wire_key.get(k, k) for k in keys}
+    named = 0
     for key, value in literals.items():
-        if key in present and get(key if wire else fields[key][0]) != value:
-            return None
+        if key in present:
+            if get(key if wire else fields[key][0]) != value:
+                return None
+            named = 1
     known = sum(1 for k in present if k in fields)
     missing = sum(1 for k in required if k not in present)
-    return known - 100 * missing
+    return known - 100 * missing + 10_000 * named
 
 
 def _pick(members: Tuple[Any, ...], value: Any, wire: bool) -> Any:

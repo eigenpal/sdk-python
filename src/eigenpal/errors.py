@@ -98,7 +98,13 @@ class EigenPalRateLimitError(EigenPalError):
 
 class EigenPalServerError(EigenPalError):
     def __init__(self, status: int, envelope: Optional[dict[str, Any]] = None) -> None:
-        msg = _first_issue_message(envelope) or "internal server error"
+        # Without the API's own answer, a gateway in front of it spoke.
+        msg = _first_issue_message(envelope) or (
+            f"the server is not answering (HTTP {status}): it is restarting or overloaded, "
+            "or a proxy cannot reach it; try again shortly"
+            if status in (502, 503, 504)
+            else "internal server error"
+        )
         super().__init__(msg, status=status, envelope=envelope)
 
 

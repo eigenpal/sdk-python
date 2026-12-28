@@ -3,6 +3,10 @@
 Workflows and agents are automations, named by their folder in the project. The project's files live in Git; the SDK reads what is live and drives releases, as the CLI does.
 
 ```python
+from eigenpal import EigenPalClient
+
+client = EigenPalClient(project="finance-ops")
+
 page = client.automations.list()
 automation = client.automations.get("invoice-extract")
 status = client.status()  # what each environment runs
@@ -15,18 +19,20 @@ are active. `settings.triggers` holds the options declared in code, including
 paused aliases and mappings. Settings can be absent before the first live build.
 Edit them in `agent.ts` or `workflow.ts` and release the project.
 
-The client uses its configured project to resolve names. Pass an automation id
-or override the project when two projects have the same automation name.
+The client adds its configured project to these calls. For an automation of
+another project, pass `project` in every call, also when you pass the automation
+id: an id is only found in its own project.
 
 ```python
-intake = client.automations.get("intake", project="finance")
+project = "finance"
+intake = client.automations.get("intake", project=project)
 print(intake.triggers.email)
 if intake.settings and intake.settings.triggers.email:
     print(intake.settings.triggers.email.input_mapping)
 
-for alias in client.automations.email.list(intake.id):
+for alias in client.automations.email.list(intake.id, project=project):
     print(alias.email, alias.receives)
-    recent = client.automations.email.deliveries(intake.id, alias.id)
+    recent = client.automations.email.deliveries(intake.id, alias.id, project=project)
     for delivery in recent.data:
         print(delivery.status, delivery.run_id)
         if delivery.run_id and delivery.status == "reply_failed":
@@ -43,8 +49,8 @@ effects. It skips sender authentication and deduplication. Test the connection
 from the sending service to check both.
 
 ```python
-hooks = client.webhooks.deliveries(intake.id)
-test = client.webhooks.test(intake.id, body={"event": "invoice"})
+hooks = client.webhooks.deliveries(intake.id, project=project)
+test = client.webhooks.test(intake.id, project=project, body={"event": "invoice"})
 print(len(hooks.data), test.outcome, test.run_id)
 ```
 
@@ -75,3 +81,5 @@ client.email_servers.set(
     from_name="Billing",
 )
 ```
+
+`client.email_servers.set` creates the server or updates the one of that name. When you update an SMTP server and leave out `port` and `security`, the stored ones stay. Name both when you change the host or `security`. A new port alone also asks for `security` when the two rarely go together, such as port 465 on a `starttls` server.

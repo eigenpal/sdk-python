@@ -33,7 +33,7 @@ OPERATIONS: Dict[str, Dict[str, Any]] = {
     "automations.datasetReviewRequests.create": {
         "method": "POST",
         "path": "/v1/automations/{id}/dataset-review-requests",
-        "idempotent": True,
+        "idempotent": False,
         "body": "DatasetReviewCreateBody",
         "response": "DatasetReviewDetail",
     },
@@ -68,7 +68,7 @@ OPERATIONS: Dict[str, Dict[str, Any]] = {
     "automations.datasetReviewRequests.updateItem": {
         "method": "PATCH",
         "path": "/v1/automations/{id}/dataset-review-requests/{reviewId}/items/{itemId}",
-        "idempotent": True,
+        "idempotent": False,
         "body": "DatasetReviewItemUpdateBody",
         "response": "DatasetReviewItem",
     },
@@ -194,7 +194,7 @@ OPERATIONS: Dict[str, Dict[str, Any]] = {
     "automations.webhook.test": {
         "method": "POST",
         "path": "/v1/automations/{id}/webhook/test",
-        "idempotent": True,
+        "idempotent": False,
         "body": "WebhookTestBody",
         "response": "WebhookTestEventResult",
     },
@@ -250,7 +250,7 @@ OPERATIONS: Dict[str, Dict[str, Any]] = {
     "emailServers.test": {
         "method": "POST",
         "path": "/v1/email-servers/{id}/test",
-        "idempotent": True,
+        "idempotent": False,
         "body": "EmailServerTestBody",
         "response": "TestEmailServerResponse",
     },
@@ -278,7 +278,7 @@ OPERATIONS: Dict[str, Dict[str, Any]] = {
     "files.create": {
         "method": "POST",
         "path": "/v1/files",
-        "idempotent": True,
+        "idempotent": False,
         "body": None,
         "response": "File",
     },
@@ -320,7 +320,7 @@ OPERATIONS: Dict[str, Dict[str, Any]] = {
     "files.uploads.create": {
         "method": "POST",
         "path": "/v1/files/uploads",
-        "idempotent": False,
+        "idempotent": True,
         "body": "FileUploadCreateBody",
         "response": "FileUploadNegotiation",
     },

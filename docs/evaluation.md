@@ -1,6 +1,10 @@
 # Evaluation
 
 ```python
+from eigenpal import EigenPalClient
+
+client = EigenPalClient(project="finance-ops")
+
 experiment = client.eval("invoice-extract", examples=["eur", "usd"])  # waits for scores
 print(experiment.state, experiment.passed_count, experiment.failed_count)
 

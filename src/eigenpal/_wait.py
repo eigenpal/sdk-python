@@ -40,9 +40,10 @@ def wait_until(
     record = first if first is not None else read()
     interval = 2.0
     while not done(record):
-        if core.monotonic() >= deadline:
+        left = deadline - core.monotonic()
+        if left <= 0:
             raise EigenPalTimeoutError("The wait ran out; the record is in `.record`.", record=record)
-        core.sleep(interval)
+        core.sleep(min(interval, left))
         interval = min(5.0, interval * 1.5)
         record = read()
     return record

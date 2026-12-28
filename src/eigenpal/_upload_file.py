@@ -12,7 +12,14 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, Optional, Tuple
 
 import httpx
 
-from eigenpal._files import UploadSource, inspect_upload_source, read_part
+from eigenpal._core import STORAGE_REQUEST
+from eigenpal._files import (
+    UploadSource,
+    inspect_upload_source,
+    is_unnamed_file,
+    read_part,
+    unnamed_file_error,
+)
 from eigenpal._upload import (
     PartUploadHttpError,
     annotate_multipart_complete_failure,
@@ -44,6 +51,8 @@ def upload_file(
     purpose: Optional[str] = None,
 ) -> Any:
     """Upload one file (a ``Path``, an open binary file, or ``{content, filename, mime_type}``)."""
+    if is_unnamed_file(file):
+        raise unnamed_file_error("The file")
     source = inspect_upload_source(file)
     if not source.replayable:
         raise EigenPalError(
@@ -157,6 +166,18 @@ def _abort_upload(core: "Core", upload_id: Optional[str]) -> None:
         pass
 
 
+def _put_to_storage(
+    core: "Core", url: str, headers: Dict[str, str], content: Any
+) -> httpx.Response:
+    """PUT to a presigned URL over the client's own connection (proxy, certificates, transport),
+    but not as an API request: the client's API key, default headers, cookies, auth and event hooks
+    stay out."""
+    timeout = storage_upload_timeout(core.timeout)
+    extensions = {"timeout": timeout.as_dict(), STORAGE_REQUEST: True}
+    request = httpx.Request("PUT", url, headers=headers, content=content, extensions=extensions)
+    return core.http.send(request, auth=None, follow_redirects=False)
+
+
 def _send_source(
     core: "Core",
     source: UploadSource,
@@ -205,12 +226,7 @@ def _send_source(
             ).to_dict()
 
         def put_part(url: str, headers: dict[str, str], start: int, length: int) -> None:
-            response = httpx.put(
-                url,
-                content=read_part(source, start, length),
-                headers=headers,
-                timeout=storage_upload_timeout(core.timeout),
-            )
+            response = _put_to_storage(core, url, headers, read_part(source, start, length))
             if response.status_code >= 400:
                 raise PartUploadHttpError(response.status_code)
 
@@ -270,21 +286,14 @@ def _send_source(
     try:
         if source.path is not None:
             with open(source.path, "rb") as handle:
-                response = httpx.put(
-                    negotiation.url,
-                    content=handle,
-                    headers=headers,
-                    timeout=storage_upload_timeout(core.timeout),
-                )
+                response = _put_to_storage(core, negotiation.url, headers, handle)
         else:
-            response = httpx.put(
-                negotiation.url,
-                content=source.content
+            content = (
+                source.content
                 if source.content is not None
-                else read_part(source, 0, source.size),
-                headers=headers,
-                timeout=storage_upload_timeout(core.timeout),
+                else read_part(source, 0, source.size)
             )
+            response = _put_to_storage(core, negotiation.url, headers, content)
         response.raise_for_status()
     except (httpx.HTTPError, httpx.TransportError):
         abort()

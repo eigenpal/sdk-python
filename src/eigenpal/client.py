@@ -13,7 +13,14 @@ from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, Sequence, Union, overload
 
 from eigenpal._core import DEFAULT_TIMEOUT_SECONDS, Core
-from eigenpal._files import has_file_input, inspect_upload_source, is_file_input, to_upload_tuple
+from eigenpal._files import (
+    has_file_input,
+    inspect_upload_source,
+    is_file_input,
+    is_unnamed_file,
+    to_upload_tuple,
+    unnamed_file_error,
+)
 from eigenpal._generated import types as t
 from eigenpal._generated.resources import EigenPalClientBase
 from eigenpal._upload_file import (
@@ -23,7 +30,13 @@ from eigenpal._upload_file import (
 )
 from eigenpal._wait import wait_until
 from eigenpal.errors import EigenPalError
-from eigenpal.resources import RESOURCE_IMPLS, add_anonymizer_files, batch_settled, run_settled
+from eigenpal.resources import (
+    RESOURCE_IMPLS,
+    add_anonymizer_files,
+    batch_settled,
+    check_anonymizer_files,
+    run_settled,
+)
 
 
 def _resolve_multipart_max_bytes(explicit: Union[int, None, Literal["env"]]) -> Optional[int]:
@@ -72,8 +85,19 @@ def _keys_requiring_pre_upload(
     return out
 
 
-#: Seconds the server holds a run start before answering ``202``.
+#: Most seconds the server is asked to hold a run start before it answers ``202``.
 SERVER_HOLD_SECONDS = 30
+
+
+def _hold_seconds(request_timeout: Optional[float], wait_timeout: Optional[float]) -> Optional[int]:
+    """How long the server may hold a run start: well within the request's own timeout, or the
+    answer with the run's id is lost, and no longer than the caller waits. ``None``: not at all."""
+    limits = [float(SERVER_HOLD_SECONDS)]
+    if request_timeout is not None:
+        limits.append(request_timeout / 2)
+    if wait_timeout is not None:
+        limits.append(wait_timeout)
+    return max(0, int(min(limits))) or None
 
 
 def _parse_address(text: str) -> tuple[Optional[str], str, Optional[str]]:
@@ -203,7 +227,7 @@ class EigenPalClient(EigenPalClientBase):
             "automation": name,
             "version": version or at_version,
             # The server holds a short run's answer, so it often returns in one call.
-            "wait": SERVER_HOLD_SECONDS if wait else None,
+            "wait": _hold_seconds(self._core.http.timeout.read, timeout) if wait else None,
         }
         extra: Dict[str, Any] = {
             "tags": list(tags) if tags is not None else None,
@@ -211,6 +235,7 @@ class EigenPalClient(EigenPalClientBase):
             "metadata": metadata,
         }
         prepared = self._prepare_run_file_inputs(input or {})
+        started = self._core.monotonic()
         if has_file_input(prepared):
             fields: Dict[str, Any] = {
                 key: (None, str(value)) for key, value in start.items() if value is not None
@@ -229,6 +254,8 @@ class EigenPalClient(EigenPalClientBase):
             record = self._core.request("runs.start", body={**start, "input": prepared, **extra})
         if not wait or run_settled(record):
             return record
+        if timeout is not None:
+            timeout -= self._core.monotonic() - started
         return wait_until(
             self._core,
             lambda: self._core.request("runs.get", path={"id": record.id}),
@@ -453,6 +480,7 @@ class EigenPalClient(EigenPalClientBase):
 
         CLI: ``eigenpal anonymize <path>...`` · Route: ``POST /v1/tools/anonymize/batches``
         """
+        check_anonymizer_files(files)
         created = self._core.request(
             "tools.anonymize.batches.create",
             body={"name": name, "keep_original_names": keep_original_names},
@@ -476,12 +504,16 @@ class EigenPalClient(EigenPalClientBase):
     ) -> Any:
         """Any route of the API reference by method and path (``/v1/...``), as ``eigenpal api``.
 
-        The escape hatch speaks the wire as is: ``body`` and the answer are camelCase JSON.
+        The escape hatch speaks the wire as is: ``body`` and the answer are camelCase JSON. A route
+        that answers a file that is not JSON gives its ``bytes``.
         """
         return self._core.api(method, path, query=query, body=body)
 
     def _prepare_run_file_inputs(self, input_dict: Dict[str, Any]) -> Dict[str, Any]:
         """Upload files that would push the multipart run body over the limit."""
+        for key, value in input_dict.items():
+            if is_unnamed_file(value):
+                raise unnamed_file_error(f'The file for input "{key}"')
         if not has_file_input(input_dict):
             return input_dict
         resolved = [

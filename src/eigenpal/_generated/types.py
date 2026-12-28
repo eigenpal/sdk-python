@@ -231,6 +231,8 @@ class AuthCheckResponse(Model):
     """The project a project API key is limited to; null for an organization-wide key."""
     eigenpal_git: AuthCheckResponseEigenpalGit
     """Whether new projects can be hosted on EigenPal Git on this server. When not, `message` says why and what to do instead (connect a GitHub or GitLab repository)."""
+    deploy_rights: Optional[DeployRights] = None
+    """What the key may make live: its organization role, narrowed for the Member role by the organization's release rules (Settings > Release rules). Older installations can omit this field."""
 
 
 class AuthCheckResponseProject1(Model):
@@ -639,19 +641,29 @@ class CreatedProjectRelease(Model):
     """Null in a branch dry run that cannot number yet."""
     commit: Optional[str] = None
     build_id: Optional[str] = None
+    live: Optional[CreatedProjectReleaseLive1] = None
+    """Dry run without a branch to land: the build that is live. Send its `buildId` as `planned.live`, and the `commit` of the plan (not of `live`) as `ref`, with the real call to release only what this plan shows. With the step `build`, send `planned.builds` too."""
     queues: Optional[List[str]] = None
     queue_changes: Optional[List[CreatedProjectReleaseQueueChangesItem]] = None
+    hidden: Optional[List[CreatedProjectReleaseHiddenItem]] = None
+    """How many more items the release covers that the caller cannot open, by kind, and how many of those it removes (`removed`). In a plan, an item that is new in the branch can count here too. They are never named. Left out when there are none."""
     automations: Optional[List[CreatedProjectReleaseAutomations1Item]] = None
-    """What the release holds: every workflow and agent of the build, each marked changed. Null in a branch dry run whose head is not built yet."""
+    """What the release holds: the workflows and agents of the build the caller can open, each marked changed. Null when the caller can open none of them, and in a branch dry run whose head is not built yet."""
+    automations_hidden: Optional[bool] = None
+    """True when `automations` leaves out workflows or agents the caller cannot open, so the list is not all the release holds."""
     release: Optional[ProjectRelease] = None
     changed: Optional[bool] = None
     """False when the commit was numbered already: that release is answered and no second number is made (a dry run says so up front). A bump word, or the same number again, on a commit that has a release always answers it."""
+    operation_id: Optional[str] = None
+    """Dry run with `head` or `ref`: your release operation that made the release `version` (an exact number) of that commit. Null when there is none, also when somebody else made that release or it was asked for another commit. For a client that got no answer to its release; the plan is then the one of that release, without `branch` and `steps`."""
     approval_reason: Optional[str] = None
     """Branch dry run with the approval step: the branch rule that leaves merging to a person (a ruleset, a protected branch, the token access), so a real call would stop at approval_required."""
     branch: Optional[CreatedProjectReleaseBranch1] = None
     """Branch releases: the branch and where it stands against the tracked branch."""
+    tracked_branch: Optional[str] = None
+    """Dry run without a branch to land: the branch whose commits go live here (with one, `branch.trackedBranch`)."""
     steps: Optional[List[Literal["update", "request", "verify", "merge", "approval", "build", "tag"]]] = None
-    """Branch dry run: what a real call would still do. update: the tracked branch moved, so it is merged into the branch first. verify: the commit it merges is built before it merges (left out when that commit built already). approval: the branch rules leave merging to a person. build: the landed commit goes live."""
+    """Dry run: what a real call would still do. Without a branch only when the newest commit has newer examples than what is live: build and tag. For a branch: update: the tracked branch moved, so it is merged into the branch first. verify: the commit it merges is built before it merges (left out when that commit built already). approval: the branch rules leave merging to a person. build: the landed commit goes live."""
     check: Optional[CreatedProjectReleaseCheck1] = None
     """GitHub and GitLab branch releases: the request's pull request check (EigenPal / <slug>) as it stands. Shown only: a release merges and numbers whatever it says. Null without a request, or right after the branch was updated."""
     updated: Optional[CreatedProjectReleaseUpdated1] = None
@@ -662,9 +674,20 @@ class CreatedProjectRelease(Model):
     """GitHub and GitLab branch releases: the pull or merge request that lands the branch."""
 
 
+class CreatedProjectReleaseLive1(Model):
+    build_id: str
+    commit: str
+
+
 class CreatedProjectReleaseQueueChangesItem(Model):
     name: str
     change: Literal["added", "modified", "deleted"]
+
+
+class CreatedProjectReleaseHiddenItem(Model):
+    kind: Literal["workflow", "agent", "parser", "extractor", "queue"]
+    count: int
+    removed: Optional[int] = None
 
 
 class CreatedProjectReleaseAutomations1Item(Model):
@@ -690,10 +713,11 @@ class CreatedProjectReleaseCheck1(Model):
     name: str
     status: Literal["queued", "running", "passed", "failed", "neutral"]
     summary: Optional[str]
+    """Null too when the caller cannot open every workflow, agent and folder of the project."""
     commit: str
     """The commit it checks: the branch head (the request head once merged)."""
     url: str
-    """Where to read it: the check's details page, else the request."""
+    """Where to read it: the check's details page, or the request when there is none or it may show a workflow the caller cannot open."""
 
 
 class CreatedProjectReleaseUpdated1(Model):
@@ -780,6 +804,8 @@ class DatasetExample(Model):
     """Step output overrides used when running this example."""
     latest_run_id: Optional[str]
     """Most recent run id created from this example."""
+    revision: Optional[str] = None
+    """Changes whenever the input, expected output, files or notes of the example change. Send it with an update to have the update refused when somebody else changed the example meanwhile. Not in lists and not on a deleted example."""
     created_at: Optional[str] = None
     updated_at: Optional[str] = None
 
@@ -1040,6 +1066,16 @@ class DeletePromotionRouteResponsePlan(Model):
     projects: List[str]
 
 
+class DeployRights(Model):
+    previews: bool
+    tracked_branch: bool
+    any_commit: bool
+    promote: bool
+    rollback: bool
+    restricted: bool
+    """True when the organization's release rules take away something the caller's role allows."""
+
+
 class DraftDatasetFile(Model):
     role: Literal["input", "expected"]
     """Whether the file is under `input/` or `expected/` of the example folder."""
@@ -1207,7 +1243,7 @@ class EvalResult(Model):
     score: Optional[float]
     """Automated evaluator score. Do not confuse this with a human review verdict."""
     passed: Optional[bool]
-    """Whether this evaluator passed."""
+    """Whether this evaluator passed. Null when it has no verdict: it gave no score, only scores, or scored below the pass line in an example that passed, because the pass line is for the example's overall score."""
     label: Optional[str]
     """Optional evaluator label."""
     weight: Optional[float]
@@ -1217,7 +1253,7 @@ class EvalResult(Model):
     description: Optional[str]
     """Evaluator description."""
     details: Any
-    """Evaluator-specific details."""
+    """Evaluator-specific details. When a judge scored without seeing everything it was given, `warnings` is a list of sentences that say what."""
     error: Optional[str]
     """Evaluator error, when scoring failed."""
     created_at: str
@@ -1283,7 +1319,7 @@ class Experiment(Model):
     errored_count: Optional[int] = None
     """Runs that failed without their example expecting it: they have no output to grade, so no evaluator ran."""
     cancelled_count: Optional[int] = None
-    """Runs stopped before they finished (a release merged the pull request mid-eval, or someone cancelled them): not scored, not errors, and left out of the pass rate."""
+    """Runs stopped before they finished (a release merged the pull request mid-eval, the organization ran out of credits, or someone cancelled them): not scored, not errors, and left out of the pass rate."""
     avg_score: Optional[float]
     """Average automated evaluator score over the examples, an errored example counting as 0 (agent experiments: over the scored runs)."""
     created_at: str
@@ -1350,7 +1386,7 @@ class ExperimentDetail(Model):
     errored_count: Optional[int] = None
     """Runs that failed without their example expecting it: they have no output to grade, so no evaluator ran."""
     cancelled_count: Optional[int] = None
-    """Runs stopped before they finished (a release merged the pull request mid-eval, or someone cancelled them): not scored, not errors, and left out of the pass rate."""
+    """Runs stopped before they finished (a release merged the pull request mid-eval, the organization ran out of credits, or someone cancelled them): not scored, not errors, and left out of the pass rate."""
     avg_score: Optional[float]
     """Average automated evaluator score over the examples, an errored example counting as 0 (agent experiments: over the scored runs)."""
     created_at: str
@@ -1377,7 +1413,7 @@ class ExperimentDetailRunsItem(Model):
     state: Literal["queued", "running", "waiting", "succeeded", "failed", "cancelled"]
     """Where the run stands."""
     outcome: Literal["pending", "passed", "failed", "errored", "ungraded", "cancelled"]
-    """Where the run stands, including grading. `pending` covers queued, running and finished runs still waiting for evaluators; `ungraded` means no evaluator verdict will arrive; `cancelled` means the run stopped before it finished (a release merged its pull request mid-eval, or someone cancelled it), so it is not scored and not counted as a failure."""
+    """Where the run stands, including grading. `pending` covers queued, running and finished runs still waiting for evaluators; `ungraded` means no evaluator verdict will arrive; `cancelled` means the run stopped before it finished (a release merged its pull request mid-eval, the organization ran out of credits, or someone cancelled it), so it is not scored and not counted as a failure."""
     example: Optional[str]
     """The dataset example it ran, by name."""
     eval_score: Optional[float]
@@ -1385,7 +1421,7 @@ class ExperimentDetailRunsItem(Model):
     eval_passed: Optional[bool]
     """Persisted aggregate evaluator verdict."""
     error: Optional[str] = None
-    """Why the run failed, for an errored run; null otherwise."""
+    """Why the run failed, for an errored run, or why it never started, when the organization ran out of credits first; null otherwise."""
     simulated_review: Optional[bool] = None
     """True when the evaluation completed a review step of this run without a person: evaluations never wait for a review, they answer it with the edits in the example's meta.json, or unchanged."""
     created_at: str
@@ -1661,7 +1697,7 @@ class ProjectOperationStep(Model):
     """queued, verifying (a release builds the commit it merges, before it merges), merging, building, approval (a person must merge the request), retrying, released, requested, unchanged, up_to_date or failed."""
     at: str
     detail: Optional[str] = None
-    """What the step waits on: host or update while merging, the build state, an error code."""
+    """What the step waits on: host, pipeline (a pipeline GitLab requires, or a check GitHub requires, has to finish first) or update while merging, the build state, an error code."""
     url: Optional[str] = None
     """The request the step is about."""
 
@@ -1689,6 +1725,8 @@ class ProjectPromotion(Model):
     """A dry run (`planned`): the files the request would change."""
     automations: Optional[List[ProjectPromotionAutomationsItem]] = None
     """A dry run (`planned`): the automations and queues those files belong to."""
+    automations_hidden: Optional[bool] = None
+    """True when the lists leave out workflows or agents the caller cannot open."""
     branch: Optional[str] = None
     relabel: Optional[ProjectPromotionRelabel] = None
     """planned or requested: the next environment runs the same code under another release. The request changes no file and only records this release; once merged there the environment shows it, on the build it already runs."""
@@ -1720,7 +1758,7 @@ class ProjectPromotionSource(Model):
 
 class ProjectPromotionFilesItem(Model):
     path: str
-    """Relative to the project folder."""
+    """Relative to the project folder; a folder the caller cannot open reads \"Private folder\"."""
     change: Literal["added", "modified", "deleted"]
 
 
@@ -1789,13 +1827,22 @@ class ProjectReleaseCreateBody(Model):
     version: Optional[str] = None
     """patch, minor (default) or major, counted from the newest release; or an exact X.Y.Z higher than every release. The first release of a new project is 0.1.0; 1.0.0 usually marks the first version in production."""
     ref: Optional[str] = None
-    """A commit whose build was live here before; default what is live now. A commit that never ran here is refused (409 not_live)."""
+    """A commit whose build was live here before; default what is live now. A commit that never ran here is refused (409 not_live), except the head of the tracked branch when only its dataset files are newer than what is live: it is built first."""
     branch: Optional[str] = None
-    """Release a branch: the operation puts it on the tracked branch, waits until that build is live, then numbers it. EigenPal Git: a fast-forward. GitHub and GitLab: open (or reuse) the pull or merge request, build its head first (verifying, detail the build state; a successful build of that commit is reused), and merge it once that build passed and the branch rules let the token. A failed build fails the operation with build_failed (the first error with its file and line in the message, every error in details.errors), nothing merged and the request left open (else the operation is `waiting` with error approval_required and the request: a person approves and merges it, and the server then numbers the merged commit on its own). The project's pull request check (EigenPal / <slug>, its evals) is shown in check, never waited for: a pending or failed check does not hold the merge. While the Git host prepares the request the step is merging (detail host); a branch behind the tracked head gets it merged in first (merging, detail update; failed with conflict and the files when it does not merge cleanly, or behind_live when the host will not merge it); then building until the build is live. The tracked branch itself, or no branch: number what is live."""
+    """Release a branch: the operation puts it on the tracked branch, waits until that build is live, then numbers it. Only `head` lands (default: the commit the branch is at when the release is asked for): when the branch moves before that, the operation fails with conflict and nothing is merged. EigenPal Git: a fast-forward. GitHub and GitLab: open (or reuse) the pull or merge request, build its head first (verifying, detail the build state; a successful build of that commit is reused), and merge it once that build passed and the branch rules let the token. A failed build fails the operation with build_failed (the first error with its file and line in the message, every error in details.errors), nothing merged and the request left open (else the operation is `waiting` with error approval_required and the request: a person approves and merges it, and the server then numbers the merged commit on its own). The project's pull request check (EigenPal / <slug>, its evals) is shown in check, never waited for: a pending or failed check does not hold the merge. While the Git host prepares the request the step is merging (detail host); while a pipeline runs that GitLab requires before a merge, merging (detail pipeline), and it merges once that succeeded; a branch behind the tracked head gets it merged in first (merging, detail update; failed with conflict and the files when it does not merge cleanly, or behind_live when the host will not merge it); then building until the build is live. When somebody takes the landed commit off the tracked branch before it is numbered, the operation fails with conflict and does not put it back; a release asked for after that lands it again. The tracked branch itself, or no branch: number what is live."""
+    head: Optional[str] = None
+    """With `branch`: the commit of the branch to release, as the plan showed it (`branch.head` of a dry run). When the branch has moved since, the operation fails with conflict and nothing is merged; a dry run plans that commit and answers 409 conflict. Default: the head of the branch when the release is asked for. With the tracked branch itself: the `commit` of the dry run. It is numbered while it is live, also when the branch has newer commits that are not (newer examples are built first when it is their commit); once something else is live, the operation fails with conflict and nothing is released, unless the commit has its release already. A rollback in the moment it is numbered fails it with conflict too, and withdraws that release."""
     notes: Optional[str] = None
     """Release notes: the tag message."""
+    planned: Optional[ProjectReleaseCreateBodyPlanned] = None
+    """The dry run this request carries out: its `live.buildId`. If other code is live by now (somebody rolled back or pushed), the operation fails with `plan_changed` and nothing is released, unless the commit has its release already. `builds`: true when the `steps` of that dry run had `build`; the commit is then numbered only while it is live. Needs `ref`, the `commit` of that dry run."""
     dry_run: Optional[bool] = None
     """Answer what would happen (`planned`) and change nothing."""
+
+
+class ProjectReleaseCreateBodyPlanned(Model):
+    live: str
+    builds: Optional[bool] = None
 
 
 class ProjectReleaseDetail(Model):
@@ -1820,8 +1867,10 @@ class ProjectReleaseDetail(Model):
     """Its build is what is live here now."""
     queues: Optional[List[str]] = None
     """Queue names in this release. Older installations can omit this field."""
+    hidden: Optional[List[ProjectReleaseDetailHiddenItem]] = None
+    """How many more items the release covers that the caller cannot open, by kind, and how many of those it removes (`removed`). In a plan, an item that is new in the branch can count here too. They are never named. Left out when there are none."""
     automations: List[ProjectReleaseDetailAutomationsItem]
-    """Automations in this release, followed by any removed from the previous release."""
+    """Automations in this release that the caller can open, followed by any removed from the previous release."""
     evals: List[ProjectReleaseDetailEvalsItem]
     """The eval results recorded when the release's build went live: per automation, its dataset run on the live version (an experiment). One left out ran none at that build: no dataset (or, for an agent, no evaluator), unchanged since an earlier build (its results stand), or project variables not set yet."""
 
@@ -1829,6 +1878,12 @@ class ProjectReleaseDetail(Model):
 class ProjectReleaseDetailWithdrawn1(Model):
     at: str
     reason: Optional[str]
+
+
+class ProjectReleaseDetailHiddenItem(Model):
+    kind: Literal["workflow", "agent", "parser", "extractor", "queue"]
+    count: int
+    removed: Optional[int] = None
 
 
 class ProjectReleaseDetailAutomationsItem(Model):
@@ -1855,7 +1910,7 @@ class ProjectReleaseDetailEvalsItem(Model):
     passed: int
     failed: int
     errored: int
-    """Runs that failed: not scored."""
+    """Runs that ended in an error: not passed, and 0 in `avgScore`."""
     avg_score: Optional[float]
 
 
@@ -1881,6 +1936,12 @@ class ProjectRollback(Model):
     from_: ProjectRollbackFrom
     to: ProjectRollbackTo
     changed: List[str]
+    archived: List[str]
+    """Workflows and agents that only the build left has: archived (planned: would be)."""
+    undo: bool
+    """Whether this takes back an earlier rollback."""
+    automations_hidden: Optional[bool] = None
+    """True when the lists leave out workflows or agents the caller cannot open."""
     queue_changes: Optional[List[ProjectRollbackQueueChangesItem]] = None
     note: str
     """A rollback archives workflows and agents added after the target build. Runs in progress keep their original build."""
@@ -1888,6 +1949,10 @@ class ProjectRollback(Model):
     """The release rolled back to (`to`), if any."""
     withdrawn: List[str]
     """Releases of the build left that were withdrawn (planned: would be), so version ranges go back too. Empty with keepRelease."""
+    restored: List[str]
+    """Withdrawn releases that version ranges pick again (planned: would): those the rollback being undone withdrew, and the release named by `to`."""
+    goes_live_next: Optional[ProjectRollbackGoesLiveNext1]
+    """The build of a push that goes live next, once it succeeds: one that the rollback being undone held back, or one pushed since. Null when there is none."""
     refusal: Optional[str] = None
     """Dry run only: why the organization's release rules would refuse the real call, or null when they allow it. A dry run is a read, so a refusal is answered here instead of as a 403."""
 
@@ -1919,6 +1984,12 @@ class ProjectRollbackQueueChangesItem(Model):
     change: Literal["added", "modified", "deleted"]
 
 
+class ProjectRollbackGoesLiveNext1(Model):
+    id: str
+    commit: str
+    digest: Optional[str]
+
+
 class ProjectRollbackBody(Model):
     environment: Optional[str] = None
     """The environment to roll back. It must be this installation's: each environment rolls back on its own."""
@@ -1926,8 +1997,19 @@ class ProjectRollbackBody(Model):
     """A release of the project to roll back to; default the build live before."""
     keep_release: Optional[bool] = None
     """Keep the release of the build left. By default it is withdrawn, so callers of a version range go back with the rollback."""
+    planned: Optional[ProjectRollbackBodyPlanned] = None
+    """The dry run this request carries out: its `from.id`, `to.id`, `withdrawn`, `restored` and `goesLiveNext.id`. If the rollback would now be between other builds, withdraw or restore other releases, or let another push go live next, nothing changes and the answer is 409 `plan_changed`."""
     dry_run: Optional[bool] = None
     """Answer what would happen (`planned`) and change nothing."""
+
+
+class ProjectRollbackBodyPlanned(Model):
+    from_: str
+    to: str
+    withdrawn: List[str]
+    restored: List[str]
+    goes_live_next: Optional[str] = None
+    """`goesLiveNext.id` of the dry run, or null. Leave it out to accept any."""
 
 
 ProjectsCreateBody = Union["CreateProject", "CreateEigenpalProject"]
@@ -2040,7 +2122,9 @@ class ProjectStatusLive1Build1(Model):
     activated_at: Optional[str]
     """When the build last went live; null if it never did."""
     error: Optional[str]
-    """The first error of a failed build. A caller who cannot manage projects and cannot see every workflow of the project gets only the number of errors."""
+    """The first error of a failed build. A caller who cannot manage projects and cannot see every workflow and folder of the project gets only the number of errors."""
+    warnings: List[str]
+    """What a succeeded build warned about: at most ten lines and how many more, the texts the project's pull request check shows. A caller who cannot manage projects and cannot see every workflow and folder of the project gets only the number of warnings."""
     failure_cause: Optional[Literal["project", "eigenpal", "other"]]
     """Whose problem a failed build is; null unless it failed, and for old builds that did not record it. `project`: the source, so push a fix. `eigenpal`: EigenPal's own servers, so try again. `other`: something else the error names, such as a package registry, a Git provider or a time limit."""
 
@@ -2059,7 +2143,9 @@ class ProjectStatusLive1AppliedBuild1(Model):
     activated_at: Optional[str]
     """When the build last went live; null if it never did."""
     error: Optional[str]
-    """The first error of a failed build. A caller who cannot manage projects and cannot see every workflow of the project gets only the number of errors."""
+    """The first error of a failed build. A caller who cannot manage projects and cannot see every workflow and folder of the project gets only the number of errors."""
+    warnings: List[str]
+    """What a succeeded build warned about: at most ten lines and how many more, the texts the project's pull request check shows. A caller who cannot manage projects and cannot see every workflow and folder of the project gets only the number of warnings."""
     failure_cause: Optional[Literal["project", "eigenpal", "other"]]
     """Whose problem a failed build is; null unless it failed, and for old builds that did not record it. `project`: the source, so push a fix. `eigenpal`: EigenPal's own servers, so try again. `other`: something else the error names, such as a package registry, a Git provider or a time limit."""
 
@@ -2068,6 +2154,8 @@ class ProjectStatusLive1WaitingForBuilder1(Model):
     since: str
     workers: int
     """Workers reporting in now."""
+    with_sandbox: int
+    """Of these workers, the ones with a code sandbox, which every build needs."""
 
 
 class ProjectStatusLive1Detected1(Model):
@@ -2165,7 +2253,9 @@ class ProjectStatusPreviewsItemBuild1(Model):
     activated_at: Optional[str]
     """When the build last went live; null if it never did."""
     error: Optional[str]
-    """The first error of a failed build. A caller who cannot manage projects and cannot see every workflow of the project gets only the number of errors."""
+    """The first error of a failed build. A caller who cannot manage projects and cannot see every workflow and folder of the project gets only the number of errors."""
+    warnings: List[str]
+    """What a succeeded build warned about: at most ten lines and how many more, the texts the project's pull request check shows. A caller who cannot manage projects and cannot see every workflow and folder of the project gets only the number of warnings."""
     failure_cause: Optional[Literal["project", "eigenpal", "other"]]
     """Whose problem a failed build is; null unless it failed, and for old builds that did not record it. `project`: the source, so push a fix. `eigenpal`: EigenPal's own servers, so try again. `other`: something else the error names, such as a package registry, a Git provider or a time limit."""
 
@@ -2530,7 +2620,7 @@ class ReviewListDataItemRun1(Model):
     source: Literal["live", "draft", "preview"]
     """What the run ran: the live release, a draft (`eigenpal run` or the editor) or a branch or pull request preview."""
     trigger: Optional[str]
-    """How the run started (`api`, `cli`, `manual`, `email`, `schedule`, ...)."""
+    """How the run started (`api`, `cli`, `manual`, `email`, `webhook`, ...)."""
     started_at: str
     """When the run was started."""
 
@@ -2589,6 +2679,8 @@ class ReviewTaskDetail(Model):
     """Optional lineage@1 document resolved from the extract sidecar. Omitted when missing or unreadable. Validate with @openparser/lineage."""
     parsed_document: Optional[Dict[str, Any]] = None
     """Optional ParsedDocument resolved from the extract sidecar. Omitted when missing or unreadable. Validate with @openparser/schema."""
+    warnings: Optional[List[ReviewTaskDetailWarningsItem]] = None
+    """What may be missing or wrong in the data, such as pages of the document whose text could not be read whole. Omitted when there is nothing to say or it is not known."""
 
 
 class ReviewTaskDetailProject1(Model):
@@ -2600,7 +2692,7 @@ class ReviewTaskDetailRun1(Model):
     source: Literal["live", "draft", "preview"]
     """What the run ran: the live release, a draft (`eigenpal run` or the editor) or a branch or pull request preview."""
     trigger: Optional[str]
-    """How the run started (`api`, `cli`, `manual`, `email`, `schedule`, ...)."""
+    """How the run started (`api`, `cli`, `manual`, `email`, `webhook`, ...)."""
     started_at: str
     """When the run was started."""
 
@@ -2702,9 +2794,21 @@ class ReviewTaskDetailDecisionsItem(Model):
     version: int
 
 
+class ReviewTaskDetailWarningsItem(Model):
+    message: str
+    """What may be missing or wrong in the data, for a person."""
+    pages: Optional[List[int]] = None
+    """The pages of the file it is about, counted from 1. Left out when it is not about single pages."""
+    file_id: Optional[str] = None
+    """The file, when it is one of the `files`."""
+    filename: Optional[str] = None
+
+
 class RotateWebhookCredentialRequest(Model):
     kind: Literal["bearer", "url"]
     """`url`: a secret URL (`/api/hooks/ephk_...`), the URL is the credential. `bearer`: a secret sent as `Authorization: Bearer`."""
+    dry_run: Optional[bool] = None
+    """Only check that the credential can be created or replaced: answers `kind` without a value, or the refusal, and changes nothing."""
 
 
 class Run(Model):
@@ -2750,6 +2854,8 @@ class Run(Model):
     """Structured processing failure, independent of the HTTP response status. Includes control.fail statusCode, reason, details and step when known. Present on ended runs; null when no error is recorded. Absent while in flight."""
     output: Optional[Dict[str, Any]] = None
     """Succeeded runs only. Per-automation business result, not a generic schema. Absent until then."""
+    output_unavailable: Optional[Literal[True]] = None
+    """The run succeeded, but its stored output cannot be read at the moment, so `output` is null. Read the run again later. Absent otherwise."""
     artifacts: Optional[List[RunArtifact]] = None
     """Succeeded runs only. Download with GET /v1/runs/{id}/artifacts/{path}. Absent until then."""
     build: Optional[RunBuild] = None
@@ -2835,9 +2941,11 @@ class RunCancelResponse(Model):
 
 class RunCancelResponseCancellation(Model):
     state: Literal["cancelled", "requested", "already_terminal"]
-    """`cancelled`: the run was terminated immediately (it had not started). `requested`: the run is in-flight; cancellation was requested and `state` will become `cancelled` shortly. `already_terminal`: the run had already ended; nothing changed."""
+    """`cancelled`: the run ended at once (it was waiting or in the queue). `requested`: cancellation was requested and `state` will become `cancelled` shortly, unless the run ends by itself first. `already_terminal`: there was nothing to cancel in the run itself, because it had already ended or was storing its results. For a run that was cancelled before, the request still stops the runs it started that are open, at any depth: `stoppedRuns` counts them."""
     was_state: Literal["queued", "running", "waiting", "succeeded", "failed", "cancelled"]
     """Where the run stood when the cancel request was received."""
+    stopped_runs: int
+    """How many runs this request stopped or asked to stop: the run itself and the runs it started, at any depth. `0` when nothing was left to stop."""
 
 
 class RunChildRun(Model):
@@ -2925,6 +3033,7 @@ class RunEval(Model):
 
 class RunEvent(Model):
     id: Optional[str] = None
+    """Not unique on its own, and absent on events of the run itself and of its reviews. Two events are the same when their `id` (`type` if there is none), `timestamp` and `metadata.taskId` are equal. Compare nothing else: `status` and other `metadata` can change between reads. When a step runs again, an event can come back with the same `id` and a new `timestamp`: that is a new event. When the whole run is tried again, the events of steps that did not finish are gone, except their output (`step.output`). Its ids then have `~` and the number of the earlier try directly before the last two numbers (`out:<step>~0:1:4` for what was `out:<step>:1:4`): the same output, not new events."""
     type: str
     timestamp: str
     status: Optional[str] = None
@@ -3125,12 +3234,13 @@ class RunReviewCorrection(Model):
     id: str
     kind: Literal["field", "file"]
     path: str
-    """JSON Pointer for field corrections, or canonical artifact path for file reviews."""
+    """JSON Pointer for field corrections. For a corrected file, the output file of the run that it replaces (`output/<path>`), or where the file should have been (`output/<path>` too) when the run did not make it."""
     label: Optional[str]
     original_value: Any = None
     corrected_value: Any = None
     note: str
     corrected_artifact_path: Optional[str] = None
+    """The corrected file, by its name in `GET /runs/{id}/review/expected`."""
     created_at: str
     updated_at: str
 
@@ -3361,6 +3471,7 @@ class RunTriggerBy1(Model):
 
 class RunUsage(Model):
     tokens: RunUsageTokens
+    """On a workflow run, `input` is all input, with `cacheRead` and `cacheWrite` part of it. On an agent run, `input` is only the input the cache had no part in: add `cacheRead` and `cacheWrite` for all input."""
     credits_charged: Optional[float]
     duration_ms: Optional[float]
     llm_call_count: Optional[float] = None
@@ -3370,7 +3481,9 @@ class RunUsage(Model):
     agent_turns: Optional[float] = None
     """Agent conversation turns (agent runs only)."""
     child_runs: Optional[RunUsageChildRuns] = None
-    """What the agent and workflow runs this run started used (workflow runs only; absent when it started none). `tokens` and `creditsCharged` above cover this run's own steps."""
+    """What the agent and workflow runs this run started used (workflow runs only; absent when it started none that you can open). `tokens` and `creditsCharged` above cover this run's own steps."""
+    child_runs_hidden: Optional[Literal[True]] = None
+    """This run also started workflows or agents you cannot open. Their tokens and credits are not in this object (workflow runs only)."""
 
 
 class RunUsageTokens(Model):
@@ -3382,8 +3495,9 @@ class RunUsageTokens(Model):
 
 class RunUsageChildRuns(Model):
     count: float
-    """Runs this run started, at any depth."""
+    """Runs this run started, at any depth, that you can open. Runs started by a run you cannot open are left out too."""
     tokens: RunUsageChildRunsTokens
+    """`input` is all input of these runs, agent runs included, with `cacheRead` and `cacheWrite` part of it."""
     credits_charged: float
 
 
@@ -3803,7 +3917,9 @@ class WebhookCredentials(Model):
     verify_token: bool
     """A verify token for query handshakes is set."""
     owner_id: Optional[str]
-    """Who runs act as: the person or service account that last created, rotated or set a credential."""
+    """Who runs act as: the person or service account that last created, rotated or set a credential. When the trigger names a signingSecret variable, runs act as the project's webhook service account instead."""
+    owner_problem: Optional[str]
+    """Why every request is refused because of the owner (they left the organization or lost runner access), and what to do. Null when they may still start runs, or when nothing runs as them."""
     configured: bool
     """A secret URL, bearer secret or signing secret exists."""
 
@@ -3820,7 +3936,9 @@ class WebhookCredentialStatus(Model):
     verify_token: bool
     """A verify token for query handshakes is set."""
     owner_id: Optional[str]
-    """Who runs act as: the person or service account that last created, rotated or set a credential."""
+    """Who runs act as: the person or service account that last created, rotated or set a credential. When the trigger names a signingSecret variable, runs act as the project's webhook service account instead."""
+    owner_problem: Optional[str]
+    """Why every request is refused because of the owner (they left the organization or lost runner access), and what to do. Null when they may still start runs, or when nothing runs as them."""
 
 
 class WebhookDelivery(Model):
@@ -3911,7 +4029,7 @@ class ReviewsListItemRun1(Model):
     source: Literal["live", "draft", "preview"]
     """What the run ran: the live release, a draft (`eigenpal run` or the editor) or a branch or pull request preview."""
     trigger: Optional[str]
-    """How the run started (`api`, `cli`, `manual`, `email`, `schedule`, ...)."""
+    """How the run started (`api`, `cli`, `manual`, `email`, `webhook`, ...)."""
     started_at: str
     """When the run was started."""
 

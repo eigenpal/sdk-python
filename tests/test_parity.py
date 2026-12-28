@@ -31,8 +31,17 @@ ANSWER = {
     "automationId": "a1",
     "state": "succeeded",
     "status": "closed",
-    "data": [{"id": "p1", "automationId": "a1", "name": "p1", "path": "p1"}],
-    "items": [{"id": "p1", "exampleName": "p1"}],
+    "data": [
+        {
+            "id": "p1",
+            "automationId": "a1",
+            "name": "p1",
+            "path": "p1",
+            "timestamp": "2026-01-01T00:00:00.000Z",
+            "transport": "resend",
+        }
+    ],
+    "items": [{"id": "p1", "exampleName": "p1", "updatedAt": "2026-01-01T00:00:00.000Z"}],
     "runs": [],
     "tasks": [],
     "releases": [],

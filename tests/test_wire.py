@@ -10,8 +10,9 @@ import json
 from typing import Any, Dict, List, Tuple
 
 import httpx
+import pytest
 
-from eigenpal import EigenPalClient, Model, types
+from eigenpal import EigenPalClient, EigenPalServerError, EigenPalTimeoutError, Model, types
 
 RUN = {
     "id": "exec_1",
@@ -283,6 +284,32 @@ def test_steps_and_comparison_are_records_but_step_payloads_stay_user_data() -> 
     assert full["input"] == {"documentText": "x"}  # the escape hatch stays wire
 
 
+def test_waiting_for_a_run_reads_the_same_parts_of_it_every_time() -> None:
+    states = ["running", "running", "succeeded"]
+    asked: List[Tuple[str, List[str], Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        params = request.url.params
+        asked.append((request.method, params.get_list("expand"), params.get("version")))
+        return httpx.Response(200, json={**RUN, "state": states[len(asked) - 1]})
+
+    def client() -> EigenPalClient:
+        asked.clear()
+        made = EigenPalClient(
+            api_key="test-key",
+            base_url="http://sdk.test",
+            httpx_args={"transport": httpx.MockTransport(handler)},
+        )
+        made._core.sleep = lambda _s: None
+        return made
+
+    client().runs.get("exec_1", expand=["steps", "input"], wait=True)
+    assert asked == [("GET", ["steps", "input"], None)] * 3
+    # The version of a rerun is not a question about the run.
+    client().runs.rerun("exec_1", version="original")
+    assert asked == [("POST", [], "original"), ("GET", [], None), ("GET", [], None)]
+
+
 def test_list_filters_repeat_their_key_and_flags_are_booleans() -> None:
     client, sent = client_answering({("GET", "/v1/runs"): {"data": [], "nextCursor": None}})
     client.runs.list(state=["failed", "cancelled"], has_review=True)
@@ -315,6 +342,55 @@ def test_run_start_202_is_accepted_and_polled_until_it_ends() -> None:
     done = client.run("invoice")
     assert isinstance(done, types.Run) and done.parent_run_id == "exec_0"
     assert calls[-1] == "GET /v1/runs/exec_1"
+
+
+@pytest.mark.parametrize(
+    ("request_timeout", "wait_timeout", "held"),
+    [
+        (60.0, None, 30),
+        (10.0, None, 5),
+        (httpx.Timeout(10.0), None, 5),
+        (60.0, 3.0, 3),
+        (60.0, 0.5, None),
+        (1.0, None, None),
+    ],
+)
+def test_the_server_holds_a_run_start_shorter_than_either_timeout(
+    request_timeout: Any, wait_timeout: Any, held: Any
+) -> None:
+    """A server that holds a run for longer than the request may take loses the answer with the id."""
+    clock = 0.0
+    asked: List[Any] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal clock
+        if request.method == "GET":
+            return httpx.Response(200, json={**RUN, "state": "running"})
+        asked.append(json.loads(request.content).get("wait"))
+        clock += asked[-1] or 0
+        return httpx.Response(202, json={**RUN, "state": "running"})
+
+    client = EigenPalClient(
+        api_key="test-key",
+        base_url="http://sdk.test",
+        timeout=request_timeout,
+        max_retries=0,
+        httpx_args={"transport": httpx.MockTransport(handler)},
+    )
+
+    def sleep(seconds: float) -> None:
+        nonlocal clock
+        clock += seconds
+
+    client._core.sleep = sleep
+    client._core.monotonic = lambda: clock
+    with pytest.raises(EigenPalTimeoutError) as caught:
+        client.run("invoice", timeout=wait_timeout)
+    assert asked == [held]
+    assert caught.value.record.id == RUN["id"]
+    # The hold and the pauses between polls count as waiting.
+    if wait_timeout is not None:
+        assert clock == pytest.approx(wait_timeout)
 
 
 def _operation(state: str, result: Any = None) -> Dict[str, Any]:
@@ -363,3 +439,29 @@ def test_release_posts_once_then_polls_the_operation_until_it_ends() -> None:
         "GET /v1/projects/prj_1/operations/op_1",
         "GET /v1/projects/prj_1/operations/op_1",
     ]
+
+
+def test_a_key_read_from_a_file_with_its_newline_works_and_is_never_printed() -> None:
+    sent: List[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(200, json=RUN)
+
+    client = EigenPalClient(
+        api_key="test-key\n", httpx_args={"transport": httpx.MockTransport(handler)}
+    )
+    client.runs.get("exec_1")
+    assert sent[0].headers["authorization"] == "Bearer test-key"
+
+
+def test_a_gateway_answer_is_not_called_an_error_of_the_server() -> None:
+    client = EigenPalClient(
+        api_key="test-key",
+        max_retries=0,
+        httpx_args={
+            "transport": httpx.MockTransport(lambda _: httpx.Response(502, text="<html>"))
+        },
+    )
+    with pytest.raises(EigenPalServerError, match="not answering"):
+        client.runs.get("exec_1")
