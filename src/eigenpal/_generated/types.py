@@ -608,7 +608,7 @@ class CreatedProject(Model):
     live: Optional[CreatedProjectLive1]
     """What EigenPal builds and runs from the live branch; null until the branch was first seen."""
     request: Optional[CreatedProjectRequest] = None
-    """The pull or merge request EigenPal opened and merged to put `fromBranch` on the production branch, when it did."""
+    """The pull or merge request EigenPal opened and merged to put `fromBranch` on the production branch, or the open one that adds the starter project (`starter`): merge it to start the first build."""
 
 
 class CreatedProjectLive1(Model):
@@ -744,6 +744,10 @@ class CreateProject(Model):
     tracked_branch: Optional[str] = None
     from_branch: Optional[str] = None
     """A branch that holds the project when the production branch does not yet, for a production branch that takes changes only through a pull or merge request (a protected main). EigenPal opens one from it into the production branch and merges it right away when the branch rules let its GitHub App or GitLab connection (the merge is the project's first commit); a rule that leaves merging to a person answers 409 approval_required with the request. `eigenpal projects create` sends it when a push to the production branch is refused."""
+    starter: Optional[bool] = None
+    """For a folder without `eigenpal.config.ts` on the production branch: true opens a pull or merge request with a small starter project, and the first build starts once it is merged; false creates the project empty, and the first push of an EigenPal project to that branch builds it. Absent: such a folder is refused with 400. Ignored when the folder holds a project, and on installations with environments."""
+    starter_replace: Optional[List[str]] = None
+    """Files of the repository the starter may replace, as a 409 `starter_replaces_files` listed them."""
 
 
 class DatasetDraftBody(Model):

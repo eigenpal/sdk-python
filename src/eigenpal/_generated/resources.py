@@ -29,6 +29,8 @@ class ProjectsResource:
         dir: Optional[str] = None,
         branch: Optional[str] = None,
         from_branch: Optional[str] = None,
+        starter: Optional[bool] = None,
+        starter_replace: Optional[List[str]] = None,
         provider: Optional[Literal["eigenpal"]] = None,
     ) -> t.CreatedProject:
         """Create a project from a GitHub or GitLab repository (in a clone, link the clone too).
@@ -45,6 +47,8 @@ class ProjectsResource:
             "root_directory": dir,
             "tracked_branch": branch,
             "from_branch": from_branch,
+            "starter": starter,
+            "starter_replace": starter_replace,
             "provider": provider,
         },
         )

@@ -916,6 +916,8 @@ MODELS: Dict[str, Tuple[Any, ...]] = {
             "rootDirectory": ("root_directory", None),
             "trackedBranch": ("tracked_branch", None),
             "fromBranch": ("from_branch", None),
+            "starter": ("starter", None),
+            "starterReplace": ("starter_replace", None),
         },
         frozenset({"slug", "repository"}),
         {},
