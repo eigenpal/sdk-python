@@ -442,6 +442,12 @@ class AutomationTriggers(Model):
     api: bool
     email: Optional[AutomationEmailTrigger] = None
     webhook: Optional[AutomationWebhookTrigger] = None
+    cron: Optional[AutomationTriggersCron] = None
+
+
+class AutomationTriggersCron(Model):
+    schedule: List[str]
+    enabled: bool
 
 
 class AutomationTriggerState(Model):
@@ -453,6 +459,8 @@ class AutomationTriggerState(Model):
     """Runs started by an email to its address."""
     webhook: bool
     """Runs started by its webhook."""
+    cron: bool
+    """Runs started on its schedule."""
 
 
 class AutomationWebhookTrigger(Model):
@@ -1292,6 +1300,8 @@ class ExecutionObservabilityFailure(Model):
     retryable: bool
     diagnostic: Optional[ExecutionObservabilityFailureDiagnostic] = None
     user_message: str
+    trace: Optional[str] = None
+    """The whole error of a failed agent run: its messages, stack and command output, secrets masked. For people, not for code. Absent when the message says everything."""
     occurred_at: str
 
 
@@ -2624,7 +2634,7 @@ class ReviewListDataItemRun1(Model):
     source: Literal["live", "draft", "preview"]
     """What the run ran: the live release, a draft (`eigenpal run` or the editor) or a branch or pull request preview."""
     trigger: Optional[str]
-    """How the run started (`api`, `cli`, `manual`, `email`, `webhook`, ...)."""
+    """How the run started (`api`, `cli`, `manual`, `email`, `webhook`, `cron`, ...)."""
     started_at: str
     """When the run was started."""
 
@@ -2696,7 +2706,7 @@ class ReviewTaskDetailRun1(Model):
     source: Literal["live", "draft", "preview"]
     """What the run ran: the live release, a draft (`eigenpal run` or the editor) or a branch or pull request preview."""
     trigger: Optional[str]
-    """How the run started (`api`, `cli`, `manual`, `email`, `webhook`, ...)."""
+    """How the run started (`api`, `cli`, `manual`, `email`, `webhook`, `cron`, ...)."""
     started_at: str
     """When the run was started."""
 
@@ -3461,7 +3471,7 @@ class RunTraceResponse(Model):
 
 
 class RunTrigger(Model):
-    type: Optional[Literal["api", "cli", "manual", "webhook", "email", "eval", "workflow"]]
+    type: Optional[Literal["api", "cli", "manual", "webhook", "email", "cron", "eval", "workflow"]]
     by: Optional[RunTriggerBy1]
     email: Optional[RunEmailTrigger] = None
     """Email delivery and reply details on an agent or workflow run. Returned by runs.get without expand=input."""
@@ -4033,7 +4043,7 @@ class ReviewsListItemRun1(Model):
     source: Literal["live", "draft", "preview"]
     """What the run ran: the live release, a draft (`eigenpal run` or the editor) or a branch or pull request preview."""
     trigger: Optional[str]
-    """How the run started (`api`, `cli`, `manual`, `email`, `webhook`, ...)."""
+    """How the run started (`api`, `cli`, `manual`, `email`, `webhook`, `cron`, ...)."""
     started_at: str
     """When the run was started."""
 
